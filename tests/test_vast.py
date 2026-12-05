@@ -18,8 +18,10 @@ from gpuc.control.providers.base import (
     Constraints,
     CreateRefused,
     HttpError,
+    Offer,
     ProviderError,
     Unauthorized,
+    offer_satisfies,
 )
 from gpuc.control.providers.runpod import RunPodProvider
 from gpuc.control.providers.vast import VastProvider, pod_from_api, search_query
@@ -299,6 +301,12 @@ def test_secure_cloud_on_vast_is_a_datacenter_host() -> None:
     assert search_query(Constraints(clouds=["COMMUNITY"]))["datacenter"] == {"eq": False}
     assert "datacenter" not in search_query(Constraints(clouds=["SECURE", "COMMUNITY"]))
     assert [o.offer_id for o in RecordedVast().offers(secure)] == ["59360049"]
+
+
+def test_cloud_any_still_matches_an_offer_recorded_before_vast_had_tiers() -> None:
+    old = Offer(name="RTX 4090", price_usd_hr=0.4, cuda_versions=["13.2"])
+    assert offer_satisfies(old, Constraints(clouds=["SECURE", "COMMUNITY"]))
+    assert not offer_satisfies(old, Constraints(clouds=["SECURE"]))
 
 
 def test_the_default_tier_is_any_on_vast_and_secure_on_runpod() -> None:

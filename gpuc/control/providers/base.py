@@ -6,7 +6,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, Field
 
@@ -71,7 +71,8 @@ class Constraints(BaseModel):
     gpu_names: list[str] = Field(default_factory=list)
     max_price_usd_hr: float | None = None
     clouds: list[Cloud] = Field(default_factory=list)
-    """Empty is any: a provider with no tiers has nothing to choose from."""
+    """Empty or every tier is any, so an offer recorded before its provider
+    had tiers still matches `--cloud any`."""
     countries: list[str] = Field(default_factory=list)
     """ISO country codes the machine may be in; empty is anywhere."""
     cuda_min: str = DEFAULT_CUDA_MIN
@@ -146,7 +147,8 @@ def offer_satisfies(offer: Offer, constraints: Constraints) -> bool:
     cap = constraints.max_price_usd_hr
     if cap is not None and offer.price_usd_hr > cap:
         return False
-    if constraints.clouds and offer.cloud not in constraints.clouds:
+    every_tier = set(constraints.clouds) == set(get_args(Cloud))
+    if constraints.clouds and not every_tier and offer.cloud not in constraints.clouds:
         return False
     if constraints.countries and offer.country not in constraints.countries:
         return False

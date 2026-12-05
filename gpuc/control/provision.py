@@ -235,7 +235,8 @@ def provision(
         cloud = ", or try --cloud any" if set(searched) != set(provider.clouds) else ""
         raise ProvisionError(
             f"no offers match {_describe(constraints)}.\n"
-            f"Relax --max-price, add another --gpu{cloud}; availability moves hour to hour."
+            f"Relax --max-price, --max-price-per-gpu, --country or a --min-* floor, add another "
+            f"--gpu{cloud}; availability moves hour to hour."
         )
     deadline = deps.now() + CEILING_MINUTES * 60.0
     progress(
