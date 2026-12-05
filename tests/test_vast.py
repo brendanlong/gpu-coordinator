@@ -27,6 +27,7 @@ from gpuc.host import terminate
 from gpuc.host.jobs import HostConfig
 
 FIXTURES = Path(__file__).parent / "fixtures"
+KEY = "ssh-ed25519 AAAAblob me@laptop"
 """`vast_bundles.json` is three offers from a real search, trimmed to the
 fields gpuc reads, one renamed and slowed down so the filters have something
 to drop."""
@@ -57,7 +58,7 @@ class RecordedVast(VastProvider):
 
     def _json(self, method: str, path: str, body: Any = None) -> Any:
         self.requests.append((method, path, body))
-        if (method, path) == ("POST", "/bundles/"):
+        if (method, path) == ("POST", "/v0/bundles/"):
             return json.loads((FIXTURES / "vast_bundles.json").read_text())
         answer = self.answers[(method, path)]
         if isinstance(answer, Exception):
@@ -109,29 +110,90 @@ def test_a_name_no_offer_has_says_which_names_there_are() -> None:
 
 def test_an_offer_someone_else_took_is_a_refusal_not_a_maybe() -> None:
     gone = HttpError("PUT", "/asks/1/", 410, '{"error": "no_such_ask"}')
-    provider = RecordedVast({("PUT", "/asks/59244968/"): gone})
+    provider = RecordedVast({("PUT", "/v0/asks/59244968/"): gone})
     offer = provider.offers(Constraints(gpu_names=["RTX 4090"]))[0]
     with pytest.raises(CreateRefused):
-        provider.create(offer, "gpuc-e2e-abc123", image="img", constraints=Constraints(disk_gb=20))
+        provider.create(
+            offer,
+            "gpuc-e2e-abc123",
+            image="img",
+            constraints=Constraints(disk_gb=20),
+            public_key=KEY,
+        )
 
 
 def test_create_rents_the_offer_by_its_id_with_direct_ssh() -> None:
-    provider = RecordedVast({("PUT", "/asks/59244968/"): {"success": True, "new_contract": 4242}})
+    provider = RecordedVast(
+        {
+            ("PUT", "/v0/asks/59244968/"): {"success": True, "new_contract": 4242},
+            ("POST", "/v0/instances/4242/ssh/"): {"success": True},
+        }
+    )
     offer = provider.offers(Constraints(gpu_names=["RTX 4090"]))[0]
     pod = provider.create(
-        offer, "gpuc-e2e-abc123", image="img", constraints=Constraints(disk_gb=20)
+        offer, "gpuc-e2e-abc123", image="img", constraints=Constraints(disk_gb=20), public_key=KEY
     )
     assert pod.id == "4242"
-    _, _, body = provider.requests[-1]
+    body = next(b for m, p, b in provider.requests if (m, p) == ("PUT", "/v0/asks/59244968/"))
     assert body["runtype"] == "ssh_direct" and body["disk"] == 20 and body["image"] == "img"
     assert body["label"] == "gpuc-e2e-abc123"
+
+
+def test_the_key_goes_on_the_instance_not_the_account() -> None:
+    """A team account cannot hold ssh keys."""
+    provider = RecordedVast(
+        {
+            ("PUT", "/v0/asks/59244968/"): {"success": True, "new_contract": 4242},
+            ("POST", "/v0/instances/4242/ssh/"): {"success": True},
+        }
+    )
+    offer = provider.offers(Constraints(gpu_names=["RTX 4090"]))[0]
+    provider.create(
+        offer, "gpuc-e2e-abc123", image="img", constraints=Constraints(), public_key=KEY + "\n"
+    )
+    assert provider.requests[-1] == ("POST", "/v0/instances/4242/ssh/", {"ssh_key": KEY})
+
+
+def test_an_instance_the_key_could_not_be_attached_to_is_destroyed() -> None:
+    """Even when the attach is refused outright, which provisioning takes
+    for a create that made nothing."""
+    provider = RecordedVast(
+        {
+            ("PUT", "/v0/asks/59244968/"): {"success": True, "new_contract": 4242},
+            ("POST", "/v0/instances/4242/ssh/"): Unauthorized("no instance_write"),
+            ("DELETE", "/v0/instances/4242/"): {"success": True},
+            ("GET", "/v0/instances/4242/"): {"instances": None},
+        }
+    )
+    offer = provider.offers(Constraints(gpu_names=["RTX 4090"]))[0]
+    with pytest.raises(Unauthorized):
+        provider.create(
+            offer, "gpuc-e2e-abc123", image="img", constraints=Constraints(), public_key=KEY
+        )
+    assert ("DELETE", "/v0/instances/4242/", None) in provider.requests
+
+
+def test_list_follows_every_page() -> None:
+    second = {**INSTANCE, "id": 4243, "label": "gpuc-e2e-def456"}
+    provider = RecordedVast(
+        {
+            ("GET", "/v1/instances/?limit=25"): {"instances": [INSTANCE], "next_token": "t1"},
+            ("GET", "/v1/instances/?limit=25&after_token=t1"): {
+                "instances": [second],
+                "next_token": None,
+            },
+        }
+    )
+    assert [pod.id for pod in provider.list()] == ["4242", "4243"]
 
 
 def test_create_refuses_a_name_without_our_prefix() -> None:
     provider = RecordedVast()
     offer = provider.offers(Constraints(gpu_names=["RTX 4090"]))[0]
     with pytest.raises(ProviderError, match="must start with"):
-        provider.create(offer, "scratch", image="img", constraints=Constraints(disk_gb=20))
+        provider.create(
+            offer, "scratch", image="img", constraints=Constraints(disk_gb=20), public_key=KEY
+        )
     assert not any(method == "PUT" for method, _, _ in provider.requests)
 
 
@@ -165,8 +227,8 @@ def test_a_released_contract_is_gone_and_an_exited_one_dead() -> None:
 def test_get_is_none_only_when_vast_says_it_has_no_such_instance() -> None:
     provider = RecordedVast(
         {
-            ("GET", "/instances/1/"): {"instances": None},
-            ("GET", "/instances/2/"): HttpError("GET", "/instances/2/", 404, "{}"),
+            ("GET", "/v0/instances/1/"): {"instances": None},
+            ("GET", "/v0/instances/2/"): HttpError("GET", "/v0/instances/2/", 404, "{}"),
         }
     )
     assert provider.get("1") is None
@@ -177,7 +239,7 @@ def test_get_is_none_only_when_vast_says_it_has_no_such_instance() -> None:
 @pytest.mark.parametrize("answer", [None, {}, {"success": False, "error": "temporary_error"}])
 def test_an_answer_that_is_not_about_the_instance_is_an_error_not_gone(answer: Any) -> None:
     with pytest.raises(ProviderError):
-        RecordedVast({("GET", "/instances/1/"): answer}).get("1")
+        RecordedVast({("GET", "/v0/instances/1/"): answer}).get("1")
 
 
 def test_a_key_vast_does_not_know_is_never_an_instance_that_is_gone(
@@ -201,7 +263,7 @@ def test_a_key_vast_does_not_know_is_never_an_instance_that_is_gone(
 
 def test_terminate_treats_an_instance_already_gone_as_done() -> None:
     missing = HttpError("DELETE", "/instances/1/", 404, "")
-    RecordedVast({("DELETE", "/instances/1/"): missing}).terminate("1")
+    RecordedVast({("DELETE", "/v0/instances/1/"): missing}).terminate("1")
 
 
 def test_ports_in_another_shape_are_no_door_rather_than_a_crash() -> None:
@@ -220,17 +282,6 @@ def test_a_card_meets_the_floor_its_name_says() -> None:
     offers = RecordedVast().offers(Constraints(minimums={"gpu_ram_gb": 24}))
     assert len(offers) == 3
     assert search_query(Constraints(minimums={"gpu_ram_gb": 24}))["gpu_ram"] == {"gte": 24000}
-
-
-def test_the_ssh_key_is_added_once() -> None:
-    key = "ssh-ed25519 AAAAblob me@laptop"
-    known = RecordedVast({("GET", "/ssh/"): [{"public_key": "ssh-ed25519 AAAAblob other"}]})
-    assert known.ensure_ssh_key(key) is False
-    documented = RecordedVast({("GET", "/ssh/"): [{"key": "ssh-ed25519 AAAAblob other"}]})
-    assert documented.ensure_ssh_key(key) is False
-    fresh = RecordedVast({("GET", "/ssh/"): [], ("POST", "/ssh/"): {"success": True}})
-    assert fresh.ensure_ssh_key(key) is True
-    assert fresh.requests[-1] == ("POST", "/ssh/", {"ssh_key": key})
 
 
 def test_a_floor_the_provider_cannot_search_by_is_a_usage_error() -> None:

@@ -299,7 +299,9 @@ class Provider(ABC):
         *,
         image: str,
         constraints: Constraints,
-    ) -> Pod: ...
+        public_key: str,
+    ) -> Pod:
+        """Rent `offer` as `name`, reachable as root over ssh with `public_key`."""
 
     @abstractmethod
     def get(self, pod_id: str) -> Pod | None: ...
@@ -313,9 +315,6 @@ class Provider(ABC):
 
     @abstractmethod
     def list(self) -> list[Pod]: ...
-
-    @abstractmethod
-    def ensure_ssh_key(self, public_key: str) -> bool: ...
 
 
 Providers = Mapping[str, "Provider"]

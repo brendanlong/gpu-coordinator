@@ -895,8 +895,11 @@ What every provider holds to, whatever its API looks like:
   (Vast: on-demand, verified, rentable offers only).
 - **No secret in a pod's environment.** A provider returns a pod's env to
   anyone holding an account key; secrets go over ssh into 0600 files.
-- **The account's ssh keys are merged into, never replaced:** the user's
-  other machines are on them too.
+- **A pod is reachable with the client's public key**, which `create`
+  puts there. RunPod copies the account's keys onto a pod as it starts, so
+  the key is merged into them first, never replacing them: the user's other
+  machines are on them too. Vast attaches it to the one instance after
+  creating it, since a team account cannot hold keys.
 - **A rental must be reachable by direct ssh**, since rsync cannot go
   through a provider's ssh proxy: RunPod pods get `ports: ["22/tcp"]`, and
   a Vast offer must have `direct_port_count >= 1`.
@@ -933,9 +936,9 @@ the same submit path as every other host.
    allowed to use. Nor are rentals not registered on this machine. A registered pod the provider no longer
    has is forgotten rather than dialled.
    `host quote` takes the same flags, runs this step and the same
-   `Provider.offers` search, and stops there: it registers no ssh key and
-   creates nothing, so the offers it lists are the ones the rent would try,
-   in order, as long as the catalog has not moved in between.
+   `Provider.offers` search, and stops there: it creates nothing, so the
+   offers it lists are the ones the rent would try, in order, as long as the
+   catalog has not moved in between.
 2. Then, for each offer in order: `create`; poll `get` until the pod is
    running **and** `ssh.direct` present; poll SSH until a trivial command
    succeeds; probe the pod once (the same probe `host add` runs); write the pod

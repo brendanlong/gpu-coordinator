@@ -21,12 +21,14 @@ from gpuc.control.providers.base import (
 from gpuc.control.providers.runpod import RunPodProvider
 
 FIXTURES = Path(__file__).parent / "fixtures"
+KEY = "ssh-ed25519 AAAAblob me@laptop"
 
 
 class RecordedRunPod(RunPodProvider):
     def __init__(self, pods: list[dict[str, Any]] | None = None) -> None:
         super().__init__(api_key="test-key")
         self.pods = pods or []
+        self.ssh_keys: list[str] = []
         self.requests: list[tuple[str, str, dict[str, Any] | None]] = []
 
     def _json(
@@ -42,8 +44,15 @@ class RecordedRunPod(RunPodProvider):
             assert params is not None
             tier = str(params["cloud"]).lower()
             return json.loads((FIXTURES / f"catalog_gpus_{tier}.json").read_text())
+        if (method, path) == ("POST", "/pods"):
+            return {"id": "p1", "name": body["name"], "status": "CREATED"}
         if path == "/pods":
             return {"pods": self.pods}
+        if (method, path) == ("GET", "/account/ssh-keys"):
+            return {"keys": list(self.ssh_keys)}
+        if (method, path) == ("PUT", "/account/ssh-keys"):
+            self.ssh_keys = body["keys"]
+            return None
         raise AssertionError(f"unexpected request {method} {path}")
 
 
@@ -163,8 +172,22 @@ def test_create_requires_our_prefix() -> None:
     provider = RecordedRunPod()
     offer = provider.offers(Constraints(gpu_names=["A40"]))[0]
     with pytest.raises(ProviderError, match="must start with"):
-        provider.create(offer, "scratch-pod", image="img", constraints=Constraints(disk_gb=20))
+        provider.create(
+            offer, "scratch-pod", image="img", constraints=Constraints(disk_gb=20), public_key=KEY
+        )
     assert not any(path == "/pods" for _, path, _ in provider.requests)
+
+
+def test_create_merges_the_key_into_the_accounts_once() -> None:
+    """The account's other keys are the user's other machines."""
+    provider = RecordedRunPod()
+    provider.ssh_keys = ["ssh-ed25519 AAAAother desktop"]
+    offer = provider.offers(Constraints(gpu_names=["A40"]))[0]
+    for _ in range(2):
+        provider.create(
+            offer, "gpuc-x", image="img", constraints=Constraints(disk_gb=20), public_key=KEY
+        )
+    assert provider.ssh_keys == ["ssh-ed25519 AAAAother desktop", KEY]
 
 
 def test_an_offer_with_a_null_field_parses_with_the_default() -> None:
@@ -231,7 +254,9 @@ def test_only_a_4xx_create_is_a_refusal(status: int, refused: bool) -> None:
     provider = Failing()
     offer = provider.offers(Constraints(gpu_names=["A40"]))[0]
     with pytest.raises(ProviderError) as error:
-        provider.create(offer, "gpuc-x", image="img", constraints=Constraints(disk_gb=20))
+        provider.create(
+            offer, "gpuc-x", image="img", constraints=Constraints(disk_gb=20), public_key=KEY
+        )
     assert isinstance(error.value, CreateRefused) is refused
 
 
@@ -249,5 +274,7 @@ def test_an_unreadable_create_answer_is_a_provider_error(answer: Any) -> None:
     provider = Garbled()
     offer = provider.offers(Constraints(gpu_names=["A40"]))[0]
     with pytest.raises(ProviderError) as error:
-        provider.create(offer, "gpuc-x", image="img", constraints=Constraints(disk_gb=20))
+        provider.create(
+            offer, "gpuc-x", image="img", constraints=Constraints(disk_gb=20), public_key=KEY
+        )
     assert not isinstance(error.value, CreateRefused)

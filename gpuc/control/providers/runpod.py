@@ -201,9 +201,13 @@ class RunPodProvider(Provider):
         *,
         image: str,
         constraints: Constraints,
+        public_key: str,
     ) -> Pod:
+        """RunPod puts the account's ssh keys on a pod when it starts, so the
+        key is merged into them first."""
         if not name.startswith(self.prefix):
             raise ProviderError(f"pod name {name!r} must start with {self.prefix!r}")
+        self._register_ssh_key(public_key)
         gpu: dict[str, Any] = {
             "id": offer.gpu_id,
             "count": constraints.gpu_count,
@@ -278,14 +282,13 @@ class RunPodProvider(Provider):
         payload = self._json("GET", "/pods", params={"includeClusterPods": "true"})
         return [_pod_from_api(pod) for pod in payload["pods"]]
 
-    def ensure_ssh_key(self, public_key: str) -> bool:
+    def _register_ssh_key(self, public_key: str) -> None:
         entry = public_key.strip()
         blob = entry.split()[1]
         registered: list[str] = self._json("GET", "/account/ssh-keys")["keys"]
         if any(len(k.split()) > 1 and k.split()[1] == blob for k in registered):
-            return False
+            return
         self._json("PUT", "/account/ssh-keys", body={"keys": [*registered, entry]})
-        return True
 
 
 def _pod_from_api(payload: dict[str, Any]) -> Pod:
