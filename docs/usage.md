@@ -191,7 +191,8 @@ gpuc host rent --provider vast --gpu "RTX 4090" --max-price 0.50 \
 
 `--min-inet-up`, `--min-disk-bw` and `--min-tflops` are the others. A machine
 that passes them still has to pass the health check before anything runs on
-it.
+it, which downloads from GitHub, PyPI and Hugging Face: the provider's
+bandwidth figures are its own past measurements.
 
 Rent at least as many cards as the job's `gpus:`. If a pod fails to come up
 it is terminated and the next offer tried, for up to 15 minutes.

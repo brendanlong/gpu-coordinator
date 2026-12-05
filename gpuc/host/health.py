@@ -1,4 +1,5 @@
-"""Host preflight: driver, the GPUs this host owns, free disk, network throughput.
+"""Host preflight: driver, the GPUs this host owns, free disk, downloads from
+where jobs fetch.
 
 Prints JSON. Every check has a timeout, because the failure shape we care
 about (a host whose network or driver is dead) hangs rather than errors.
@@ -12,6 +13,7 @@ import os
 import shutil
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
@@ -21,17 +23,29 @@ from typing import Any
 from gpuc.host import USER_AGENT, cleanup, gpus, jobs, paths
 from gpuc.host.gpus import SmiRunner
 
-# The uv release tarball: ~19 MB, served by GitHub without per-IP rate limits,
-# and a URL that survives releases. speed.cloudflare.com returned 429 after a
-# day of bootstraps from one machine, and a pinned wheel URL rots when the
-# version is yanked.
-DEFAULT_DOWNLOAD_URL = (
-    "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz"
+DEFAULT_DOWNLOAD_URLS = (
+    # The uv release tarball: ~19 MB, served by GitHub without per-IP rate
+    # limits, and a URL that survives releases. speed.cloudflare.com returned
+    # 429 after a day of bootstraps from one machine.
+    "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz",
+    # PyPI's file CDN, where `uv sync` downloads wheels. An old numpy wheel
+    # (~18 MB): PyPI keeps yanked files, so this URL lasts as long as PyPI.
+    "https://files.pythonhosted.org/packages/3a/d0/"
+    "edc009c27b406c4f9cbc79274d6e46d634d139075492ad055e3d68445925/"
+    "numpy-1.26.4-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+    # Hugging Face, which redirects to its own CDN for the bytes.
+    "https://huggingface.co/openai-community/gpt2/resolve/main/model.safetensors",
 )
-DEFAULT_DOWNLOAD_BYTES = 50 * 1024 * 1024
+"""Where jobs fetch from. Each must deliver bytes at the floor rate: a Vast
+pod whose provider-measured bandwidth was fine resolved every name but timed
+out connecting to all of them, and its first job failed in `uv sync` (#167)."""
+DEFAULT_DOWNLOAD_BYTES = 20 * 1024 * 1024
 DEFAULT_MIN_MBPS = 1.0
 DEFAULT_MIN_FREE_GB = 5.0
-DEFAULT_DOWNLOAD_TIMEOUT_S = 120.0
+DEFAULT_DOWNLOAD_TIMEOUT_S = 30.0
+"""Per URL, and the whole read, not each socket operation: three of these
+must fit well inside bootstrap's one timeout for the whole health run, and a
+trickle that never stalls would otherwise read forever."""
 
 Downloader = Callable[[str, int, float], int]
 """(url, max_bytes, timeout) -> bytes actually read. Injectable for tests."""
@@ -255,6 +269,7 @@ def check_size(name: str, path: Path, budget_s: float = SIZE_BUDGET_S) -> Check:
 
 
 def http_download(url: str, max_bytes: int, timeout: float) -> int:
+    deadline = time.monotonic() + timeout
     request = urllib.request.Request(
         url,
         headers={
@@ -264,7 +279,7 @@ def http_download(url: str, max_bytes: int, timeout: float) -> int:
     )
     read = 0
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        while read < max_bytes:
+        while read < max_bytes and time.monotonic() < deadline:
             chunk = response.read(1 << 20)
             if not chunk:
                 break
@@ -272,35 +287,37 @@ def http_download(url: str, max_bytes: int, timeout: float) -> int:
     return read
 
 
+def download_check_name(url: str) -> str:
+    return f"download:{urllib.parse.urlsplit(url).netloc or url}"
+
+
 def check_download(
-    url: str = DEFAULT_DOWNLOAD_URL,
+    url: str,
     *,
     max_bytes: int = DEFAULT_DOWNLOAD_BYTES,
     min_mbps: float = DEFAULT_MIN_MBPS,
     timeout: float = DEFAULT_DOWNLOAD_TIMEOUT_S,
     downloader: Downloader = http_download,
 ) -> Check:
+    """A failed GET fails the host, not just warns. A warning was rejected on
+    the theory that one dead measurement endpoint says nothing about the host:
+    every default URL is somewhere jobs fetch from, and a rental that cannot reach
+    them is terminated for the next offer in a minute, where passing it costs
+    a failed job and an idle pod. A host that legitimately cannot reach one of
+    them is given its own `--download-url`s."""
+    name = download_check_name(url)
     start = time.monotonic()
     try:
         read = downloader(url, max_bytes, timeout)
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        # A warning, not a failure: one unreachable measurement endpoint is not
-        # evidence that this host cannot reach S3 or Hugging Face, and failing
-        # bootstrap over it strands a pod we are already paying for.
-        return Check(
-            "download",
-            True,
-            f"could not measure throughput, GET {url} failed: {exc}",
-            None,
-            warn=True,
-        )
+        return Check(name, False, f"GET {url} failed: {exc}", None)
     elapsed = max(time.monotonic() - start, 1e-6)
     mbps = (read / 1e6) / elapsed
     if read == 0:
-        return Check("download", False, f"GET {url} returned 0 bytes in {elapsed:.1f}s", 0.0)
+        return Check(name, False, f"GET {url} returned 0 bytes in {elapsed:.1f}s", 0.0)
     ok = mbps >= min_mbps
     return Check(
-        "download",
+        name,
         ok,
         f"{read / 1e6:.0f} MB in {elapsed:.1f}s = {mbps:.1f} MB/s "
         f"(floor {min_mbps:.1f} MB/s) from {url}",
@@ -312,7 +329,7 @@ def run_checks(
     *,
     smi: SmiRunner | None = None,
     downloader: Downloader | None = None,
-    url: str = DEFAULT_DOWNLOAD_URL,
+    urls: Sequence[str] = DEFAULT_DOWNLOAD_URLS,
     min_mbps: float = DEFAULT_MIN_MBPS,
     min_free_gb: float = DEFAULT_MIN_FREE_GB,
     download_timeout: float = DEFAULT_DOWNLOAD_TIMEOUT_S,
@@ -331,7 +348,10 @@ def run_checks(
         check_uv_cache(config),
         check_size("hf_cache", hf_hub_cache_dir(config)),
         check_size("data_dir", paths.data_dir(job_environ(config))),
-        check_download(url, min_mbps=min_mbps, timeout=download_timeout, downloader=downloader),
+        *(
+            check_download(url, min_mbps=min_mbps, timeout=download_timeout, downloader=downloader)
+            for url in urls
+        ),
     ]
     return {
         "host": config.host,
@@ -344,7 +364,13 @@ def run_checks(
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--download-url", default=DEFAULT_DOWNLOAD_URL)
+    parser.add_argument(
+        "--download-url",
+        action="append",
+        dest="download_urls",
+        help="a URL the host must download from at --min-mbps; repeat for several. "
+        "Replaces the defaults: " + ", ".join(DEFAULT_DOWNLOAD_URLS),
+    )
     parser.add_argument("--min-mbps", type=float, default=DEFAULT_MIN_MBPS)
     parser.add_argument("--min-free-gb", type=float, default=DEFAULT_MIN_FREE_GB)
     parser.add_argument("--download-timeout", type=float, default=DEFAULT_DOWNLOAD_TIMEOUT_S)
@@ -352,7 +378,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def main(args: argparse.Namespace) -> int:
     report = run_checks(
-        url=args.download_url,
+        urls=args.download_urls or DEFAULT_DOWNLOAD_URLS,
         min_mbps=args.min_mbps,
         min_free_gb=args.min_free_gb,
         download_timeout=args.download_timeout,

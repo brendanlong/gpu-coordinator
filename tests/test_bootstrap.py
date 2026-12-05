@@ -476,9 +476,18 @@ def test_a_host_nobody_rents_gets_no_provider_block(control_env: Path) -> None:
 
 
 def test_health_options_round_trip_through_the_hosts_own_flags() -> None:
-    options = HealthOptions.parse("--min-mbps 0.1 --download-url file:///blob")
-    assert options == HealthOptions(min_mbps=0.1, download_url="file:///blob")
-    assert options.args() == ["--min-mbps", "0.1", "--download-url", "file:///blob"]
+    options = HealthOptions.parse(
+        "--min-mbps 0.1 --download-url file:///a --download-url file:///b"
+    )
+    assert options == HealthOptions(min_mbps=0.1, download_urls=("file:///a", "file:///b"))
+    assert options.args() == [
+        "--min-mbps",
+        "0.1",
+        "--download-url",
+        "file:///a",
+        "--download-url",
+        "file:///b",
+    ]
     assert HealthOptions.parse("") == HealthOptions()
     with pytest.raises(ValueError, match="--health-args"):
         HealthOptions.parse("--no-such-flag 1")

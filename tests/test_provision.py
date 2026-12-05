@@ -80,7 +80,7 @@ def offline_health(tmp_path: Path) -> HealthOptions:
     file, and the disk floor is one a tmpfs meets."""
     blob = tmp_path / "blob"
     blob.write_bytes(b"\0" * (1 << 20))
-    return HealthOptions(download_url=blob.as_uri(), min_free_gb=0.0)
+    return HealthOptions(download_urls=(blob.as_uri(),), min_free_gb=0.0)
 
 
 def deps(host: FakeHost, **overrides: object) -> ProvisionDeps:
@@ -437,7 +437,7 @@ def test_health_failure_terminates_and_forgets(
 ) -> None:
     """A real health failure: the disk floor is one no host meets."""
     provider = FakeProvider([make_offer()])
-    impossible = HealthOptions(download_url=offline_health.download_url, min_free_gb=1e12)
+    impossible = HealthOptions(download_urls=offline_health.download_urls, min_free_gb=1e12)
     with pytest.raises(ProvisionError) as error:
         run(provider, host, impossible)
     assert "host health failed" in str(error.value)
@@ -461,7 +461,7 @@ def test_a_failed_terminate_keeps_the_pod_visible(
 
     provider.terminate = refuse  # type: ignore[method-assign]
     reports: list[str] = []
-    impossible = HealthOptions(download_url=offline_health.download_url, min_free_gb=1e12)
+    impossible = HealthOptions(download_urls=offline_health.download_urls, min_free_gb=1e12)
     with pytest.raises(ProvisionError) as error:
         run(provider, host, impossible, reports=reports)
     (name,) = load_registry().hosts  # still known, so `gpuc status` shows its pod
@@ -486,7 +486,7 @@ def test_a_terminate_that_fails_once_is_retried_and_confirmed(
         real_terminate(pod_id)
 
     provider.terminate = flaky  # type: ignore[method-assign]
-    impossible = HealthOptions(download_url=offline_health.download_url, min_free_gb=1e12)
+    impossible = HealthOptions(download_urls=offline_health.download_urls, min_free_gb=1e12)
     with pytest.raises(ProvisionError) as error:
         run(provider, host, impossible)
     assert attempts == ["pod1", "pod1"]
@@ -507,7 +507,7 @@ def test_a_terminate_the_provider_will_not_confirm_is_a_failure(
 
     provider = Stuck([make_offer()])
     provider.confirm_polls = 2
-    impossible = HealthOptions(download_url=offline_health.download_url, min_free_gb=1e12)
+    impossible = HealthOptions(download_urls=offline_health.download_urls, min_free_gb=1e12)
     reports: list[str] = []
     with pytest.raises(ProvisionError) as error:
         run(provider, host, impossible, reports=reports)
