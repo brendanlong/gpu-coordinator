@@ -356,7 +356,7 @@ Rules, and they are not optional:
   stopped is `UNASKABLE`, exit 1, and stays until `gpuc host terminate <name>`
   ends it or `gpuc host remove <name>` forgets it and leaves it billing.
 - `gpuc host add <name> --pod <pod-id>` adopts a pod this machine did not
-  create.
+  create, adding this machine's ssh key to a Vast instance first.
 - Only act on pods named `gpuc-*`. Others belong to other people.
 
 ## Housekeeping

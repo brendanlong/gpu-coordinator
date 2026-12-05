@@ -51,7 +51,13 @@ from gpuc.control.providers.base import (
     Offer,
     Provider,
 )
-from gpuc.control.provision import DEFAULT_IDLE_MINUTES, Match, matching_rentals, provision
+from gpuc.control.provision import (
+    DEFAULT_IDLE_MINUTES,
+    Match,
+    matching_rentals,
+    provision,
+    public_key_path,
+)
 from gpuc.control.remote import Gone, RemoteError, rental_state
 from gpuc.control.teardown import find_pod
 from gpuc.control.transport import TransportError
@@ -277,7 +283,8 @@ def _pod_address(address: HostEntry, pod_id: str, settings: Settings) -> HostEnt
 
     Adopting a pod another machine created is the ordinary path, not a special
     one: the pod owns its config and carries its own record of what it was
-    bought as (`rented`), so all this has to find is the door.
+    bought as (`rented`), so all this has to find is the door, and let this
+    machine's key through it.
     """
     provider, pod = find_pod(pod_id, every_provider(settings)[0])
     if provider.is_gone(pod):
@@ -291,6 +298,7 @@ def _pod_address(address: HostEntry, pod_id: str, settings: Settings) -> HostEnt
             f"pod {pod_id} ({pod.name}) is {pod.status} and has no direct SSH endpoint yet, so "
             f"it cannot be asked what it is. Try again once `gpuc pods` shows it running."
         )
+    provider.authorize(pod.id, lambda: public_key_path(settings).read_text())
     return address.model_copy(
         update={"ssh": reached.ssh, "port": reached.port, "rental": reached.rental}
     )

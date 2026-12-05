@@ -9,6 +9,7 @@ pod is `fakehost.FakeHost`, a real one in a temporary home.
 from __future__ import annotations
 
 import itertools
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -97,6 +98,7 @@ class FakeProvider(Provider):
         self.list_error: ProviderError | None = None
         self.created: list[dict[str, Any]] = []
         self.terminated: list[str] = []
+        self.authorized: list[tuple[str, Callable[[], str]]] = []
 
     # -- Provider ---------------------------------------------------------
     def offers(self, constraints: Constraints) -> list[Offer]:
@@ -157,6 +159,9 @@ class FakeProvider(Provider):
             self._hidden[pod.id] = script.hidden_for_lists
             raise script.lost_create
         return pod
+
+    def authorize(self, pod_id: str, public_key: Callable[[], str]) -> None:
+        self.authorized.append((pod_id, public_key))
 
     def get(self, pod_id: str) -> Pod | None:
         entry = self._pods.get(pod_id)

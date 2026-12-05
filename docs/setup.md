@@ -83,7 +83,9 @@ keep slow Vast machines out, renting more than one and ending a pod early are
 in [usage.md](usage.md#rentals).
 
 To drive a pod that another of your machines rented: `gpuc pods` lists them,
-and `gpuc host add <name> --pod <pod-id>` adopts one.
+and `gpuc host add <name> --pod <pod-id>` adopts one. Adopting a Vast instance
+adds this machine's key to it first; a RunPod pod takes only the keys the
+account had when it started, so add yours there before renting.
 
 ## Configuration
 

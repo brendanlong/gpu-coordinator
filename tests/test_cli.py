@@ -2821,9 +2821,16 @@ def test_host_bootstrap_wants_a_name_or_all_but_not_both(
 # -- adopting a pod another machine rented -------------------------------------
 
 
+ADOPTER_KEY = "ssh-ed25519 AAAAadopter me@other-laptop\n"
+
+
 def adoptable(monkeypatch: pytest.MonkeyPatch, fake_host: FakeHost) -> FakeProvider:
     """A pod on the account, set up by a machine this one knows nothing about."""
     monkeypatch.setenv("RUNPOD_API_KEY", "test-key")
+    home = fake_host.home_dir.parent / "adopter-home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh/id_ed25519.pub").write_text(ADOPTER_KEY)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     provider = FakeProvider()
     provider.adopt(running_pod("gpuc-e2e-aaa", "pod1"))
     monkeypatch.setitem(PROVIDERS, "runpod", lambda *_: provider)
@@ -2847,9 +2854,13 @@ def test_host_add_pod_adopts_a_pod_another_machine_created(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Its address comes from the provider, everything else from the pod."""
-    adoptable(monkeypatch, fake_host)
+    """Its address comes from the provider, everything else from the pod, and
+    this machine's key is let in first: the one that rented it may have had
+    another."""
+    provider = adoptable(monkeypatch, fake_host)
     assert main(["host", "add", "rented", "--pod", "pod1"]) == 0
+    [(pod_id, public_key)] = provider.authorized
+    assert (pod_id, public_key()) == ("pod1", ADOPTER_KEY)
 
     entry = load_registry().require("gpuc-e2e-aaa")
     assert (entry.kind, entry.pod_id, entry.ssh, entry.port) == (

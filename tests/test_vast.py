@@ -176,6 +176,37 @@ def test_an_instance_the_key_could_not_be_attached_to_is_destroyed() -> None:
     assert ("DELETE", "/v0/instances/4242/", None) in provider.requests
 
 
+def test_authorize_attaches_a_key_the_instance_lacks() -> None:
+    """How a machine other than the renter gets in to adopt it."""
+    other = json.dumps([{"id": 1, "name": "renter", "public_key": "ssh-ed25519 AAAAother x"}])
+    provider = RecordedVast(
+        {
+            ("GET", "/v0/instances/4242/ssh/"): {"success": True, "ssh_keys": other},
+            ("POST", "/v0/instances/4242/ssh/"): {"success": True},
+        }
+    )
+    provider.authorize("4242", lambda: KEY + "\n")
+    assert provider.requests[-1] == ("POST", "/v0/instances/4242/ssh/", {"ssh_key": KEY})
+
+
+def test_authorize_leaves_a_key_the_instance_has_alone() -> None:
+    """Adopting twice, or adopting from the machine that rented it, attaches nothing."""
+    listed = json.dumps([{"id": 1, "name": "k", "public_key": "ssh-ed25519 AAAAblob renamed"}])
+    provider = RecordedVast(
+        {("GET", "/v0/instances/4242/ssh/"): {"success": True, "ssh_keys": listed}}
+    )
+    provider.authorize("4242", lambda: KEY)
+    assert [m for m, _, _ in provider.requests] == ["GET"]
+
+
+@pytest.mark.parametrize("answer", [{"ssh_keys": "not json"}, {"ssh_keys": [1]}, []])
+def test_an_unreadable_key_list_is_a_provider_error(answer: Any) -> None:
+    provider = RecordedVast({("GET", "/v0/instances/4242/ssh/"): answer})
+    with pytest.raises(ProviderError, match="unexpected answer"):
+        provider.authorize("4242", lambda: KEY)
+    assert [m for m, _, _ in provider.requests] == ["GET"]
+
+
 def test_list_follows_every_page() -> None:
     second = {**INSTANCE, "id": 4243, "label": "gpuc-e2e-def456"}
     provider = RecordedVast(
