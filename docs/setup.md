@@ -36,9 +36,12 @@ gpuc host add gpubox --ssh me@gpubox
 
 `host add` records the address, writes the host's config, and bootstraps it:
 installs uv, Python and gpuc under your home directory there and checks the
-driver, disk and network. A host already on this build is not bootstrapped
-again. If the bootstrap fails the host stays registered; fix what it names and
-run `gpuc host bootstrap gpubox`.
+driver, disk, and downloads from GitHub, PyPI and Hugging Face. A host already
+on this build is not bootstrapped again. If the bootstrap fails the host stays
+registered; fix what it names and run `gpuc host bootstrap gpubox`. A host
+that cannot reach one of those on purpose is checked against URLs it can:
+`--health-args "--download-url URL1 --download-url URL2"`, on every
+`host add` and `host bootstrap` of it.
 
 Adding a host that was already set up from another of your machines adopts its
 config and queue as they are, and brings it to this machine's gpuc build. Give the same `--persistent-root` or `--gpuc-home` the first machine

@@ -81,7 +81,7 @@ class HealthOptions:
 
     min_mbps: float | None = None
     min_free_gb: float | None = None
-    download_url: str | None = None
+    download_urls: tuple[str, ...] | None = None
     download_timeout_s: float | None = None
 
     @classmethod
@@ -96,9 +96,7 @@ class HealthOptions:
             min_free_gb=(
                 None if given.min_free_gb == health.DEFAULT_MIN_FREE_GB else given.min_free_gb
             ),
-            download_url=(
-                None if given.download_url == health.DEFAULT_DOWNLOAD_URL else given.download_url
-            ),
+            download_urls=tuple(given.download_urls) if given.download_urls else None,
             download_timeout_s=(
                 None
                 if given.download_timeout == health.DEFAULT_DOWNLOAD_TIMEOUT_S
@@ -112,8 +110,8 @@ class HealthOptions:
             flags += ["--min-mbps", str(self.min_mbps)]
         if self.min_free_gb is not None:
             flags += ["--min-free-gb", str(self.min_free_gb)]
-        if self.download_url is not None:
-            flags += ["--download-url", self.download_url]
+        for url in self.download_urls or ():
+            flags += ["--download-url", url]
         if self.download_timeout_s is not None:
             flags += ["--download-timeout", str(self.download_timeout_s)]
         return flags

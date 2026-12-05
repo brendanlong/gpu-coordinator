@@ -135,7 +135,7 @@ def test_health_checks_scratchs_disk_and_puts_the_uv_cache_beside_it(scratch: Pa
     config.env["GPUC_SCRATCH_DIR"] = str(scratch)
     jobs.write_config(config)
     report = health.run_checks(
-        smi=fake_smi(), downloader=fast_downloader, min_free_gb=0.0, url="http://x"
+        smi=fake_smi(), downloader=fast_downloader, min_free_gb=0.0, urls=["http://x"]
     )
     checks = {check["name"]: check for check in report["checks"]}
     assert str(scratch) in checks["scratch_disk"]["detail"]

@@ -67,7 +67,8 @@ backup destinations. Adding another of either changes nothing else in this docum
   before that point is the client's to clean up; for a rental that means
   terminating it, then trying the next offer within a time ceiling.
 - **Health is checked before any job runs on a host**: the driver, no card in
-  both lists, free disk, and a basic network throughput test. A configured
+  both lists, free disk, and downloads at a minimum rate from where jobs
+  fetch their dependencies. A configured
   card nvidia-smi does not report is reported, not refused.
 - **After that the host owns itself**: its queue, its job state, its logs, its
   configuration and, for a rental, its own shutdown. A rental terminates

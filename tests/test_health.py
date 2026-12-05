@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import time
 import urllib.error
 from pathlib import Path
@@ -114,31 +115,47 @@ def test_download_check_treats_zero_bytes_as_a_dead_network() -> None:
     assert "0 bytes" in check.detail
 
 
-def test_a_download_error_is_a_warning_not_a_failed_host() -> None:
+def test_a_download_error_fails_the_host() -> None:
     check = health.check_download("http://x", downloader=failing_downloader)
-    assert check.ok and check.warn
-    assert "could not measure throughput" in check.detail
+    assert not check.ok
     assert "name resolution failed" in check.detail
 
 
-def test_a_download_error_leaves_the_report_green_but_warned(gpuc_home: Path) -> None:
-    report = health.run_checks(
-        smi=fake_smi(), downloader=failing_downloader, min_free_gb=0.0, url="http://x"
-    )
-    assert report["ok"]
-    assert any("name resolution failed" in w for w in report["warnings"])
+def test_a_server_that_never_answers_fails_within_the_timeout() -> None:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}/"
+        start = time.monotonic()
+        check = health.check_download(url, timeout=0.5)
+    assert not check.ok
+    assert time.monotonic() - start < 5
+
+
+def test_one_unreachable_url_fails_the_report(gpuc_home: Path) -> None:
+    """The #167 pod: DNS worked, but connections to PyPI timed out."""
+
+    def pypi_down(url: str, max_bytes: int, timeout: float) -> int:
+        if "pythonhosted" in url:
+            raise TimeoutError("timed out")
+        return fast_downloader(url, max_bytes, timeout)
+
+    report = health.run_checks(smi=fake_smi(), downloader=pypi_down, min_free_gb=0.0)
+    assert not report["ok"]
+    failed = [c["name"] for c in report["checks"] if not c["ok"]]
+    assert failed == ["download:files.pythonhosted.org"]
 
 
 def test_zero_bytes_is_still_fatal(gpuc_home: Path) -> None:
     report = health.run_checks(
-        smi=fake_smi(), downloader=dead_downloader, min_free_gb=0.0, url="http://x"
+        smi=fake_smi(), downloader=dead_downloader, min_free_gb=0.0, urls=["http://x"]
     )
     assert not report["ok"]
 
 
 def test_run_checks_emits_json_with_every_check(gpuc_home: Path) -> None:
     report = health.run_checks(
-        smi=fake_smi(), downloader=fast_downloader, min_free_gb=0.0, url="http://x"
+        smi=fake_smi(), downloader=fast_downloader, min_free_gb=0.0, urls=["http://x"]
     )
     assert report["ok"]
     assert report["gpus"] == FAKE_GPUS
@@ -149,7 +166,7 @@ def test_run_checks_emits_json_with_every_check(gpuc_home: Path) -> None:
         "uv_cache",
         "hf_cache",
         "data_dir",
-        "download",
+        "download:x",
     ]
     json.dumps(report)
 
@@ -157,7 +174,7 @@ def test_run_checks_emits_json_with_every_check(gpuc_home: Path) -> None:
 def test_run_checks_is_not_red_on_a_host_with_no_cards(gpuc_home: Path) -> None:
     jobs.write_config(HostConfig(host="cpu-box", gpus=[]))
     report = health.run_checks(
-        smi=fake_smi(uuids=[]), downloader=fast_downloader, min_free_gb=0.0, url="http://x"
+        smi=fake_smi(uuids=[]), downloader=fast_downloader, min_free_gb=0.0, urls=["http://x"]
     )
     assert report["ok"]
 
