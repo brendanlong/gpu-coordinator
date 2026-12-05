@@ -25,7 +25,7 @@ from gpuc.control.status import (
 )
 from gpuc.control.transport import CommandResult, TransportError
 from gpuc.host.jobs import HostConfig
-from tests.conftest import ago, host_entry
+from tests.conftest import ago, host_entry, unreachable
 from tests.fakeprovider import FakeProvider
 
 GPU = "GPU-a"
@@ -258,6 +258,17 @@ def test_a_pod_the_provider_does_not_know_but_whose_host_answers_is_not_gone() -
     assert view.state is HostState.ANSWERED and not view.gone
     assert "another account's key" in (view.failure or "")
     assert "RUNPOD_API_KEY" in render(view)
+
+
+def test_a_pod_the_provider_does_not_know_whose_ssh_times_out_is_not_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A timeout proves nothing: a busy sshd under another account's key must
+    not cost a live rental its entry."""
+    unreachable(monkeypatch, says="ssh: connect to host 1.2.3.4 port 22: Connection timed out")
+    view = gather(_runpod_entry(), providers=_providers())
+    assert view.state is HostState.UNASKABLE and not view.gone
+    assert "could not tell" in (view.failure or "")
 
 
 def test_a_terminated_pod_reads_as_gone_too() -> None:

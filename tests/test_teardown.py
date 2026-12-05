@@ -284,6 +284,19 @@ def test_a_pod_another_accounts_key_rented_is_neither_ended_nor_forgotten(
     assert "gpuc-e2e-aaa" in load_registry().hosts
 
 
+def test_a_pod_the_provider_does_not_know_and_ssh_cannot_settle_is_not_forgotten(
+    control_env: Path, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--force` on another account's pod whose ssh times out: not proof it
+    ended, so not "nothing was billing" either."""
+    register(pod_id="pod-on-the-team-account")
+    unreachable(monkeypatch, says="ssh: connect to host 1.2.3.4 port 22: Connection timed out")
+
+    with pytest.raises(teardown.TerminateFailed, match="could not tell"):
+        terminate(provider, "gpuc-e2e-aaa", force=True)
+    assert "gpuc-e2e-aaa" in load_registry().hosts
+
+
 def test_an_exited_pod_is_ended_without_force(
     control_env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
