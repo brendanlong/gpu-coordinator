@@ -298,7 +298,7 @@ def _pod_address(address: HostEntry, pod_id: str, settings: Settings) -> HostEnt
             f"pod {pod_id} ({pod.name}) is {pod.status} and has no direct SSH endpoint yet, so "
             f"it cannot be asked what it is. Try again once `gpuc pods` shows it running."
         )
-    provider.authorize(pod.id, public_key_path(settings).read_text())
+    provider.authorize(pod.id, lambda: public_key_path(settings).read_text())
     return address.model_copy(
         update={"ssh": reached.ssh, "port": reached.port, "rental": reached.rental}
     )

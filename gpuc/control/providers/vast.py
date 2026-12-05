@@ -12,6 +12,7 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -171,7 +172,7 @@ class VastProvider(Provider):
         if not contract:
             raise ProviderError(f"PUT /v0/asks/{offer.offer_id}/: unexpected answer: {created!r}")
         try:
-            self.authorize(str(contract), public_key)
+            self._attach(str(contract), public_key)
         except BaseException:
             self.terminate_confirmed(str(contract), report=lambda _: None)
             raise
@@ -184,18 +185,27 @@ class VastProvider(Provider):
             gpu_count=constraints.gpu_count,
         )
 
-    def authorize(self, pod_id: str, public_key: str) -> None:
+    def authorize(self, pod_id: str, public_key: Callable[[], str]) -> None:
         """Attach the key unless the instance already has it: adopting a pod
         is repeatable, and Vast does not document what a second attach of
-        the same key does."""
-        entry = public_key.strip()
-        blob = entry.split()[1]
-        listed = (self._json("GET", f"/v0/instances/{pod_id}/ssh/") or {}).get("ssh_keys") or []
-        # Documented as a JSON-encoded string, not a list.
-        keys = json.loads(listed) if isinstance(listed, str) else listed
-        if any(blob in str(key.get("public_key", "")).split() for key in keys):
-            return
-        self._json("POST", f"/v0/instances/{pod_id}/ssh/", {"ssh_key": entry})
+        the same key does. Vast allows adding keys after create only to a
+        Docker instance, which is all gpuc rents."""
+        entry = public_key().strip()
+        path = f"/v0/instances/{pod_id}/ssh/"
+        answer = self._json("GET", path)
+        try:
+            blob = entry.split()[1]
+            listed = answer.get("ssh_keys") or []
+            # Documented as a JSON-encoded string, not a list.
+            keys = json.loads(listed) if isinstance(listed, str) else listed
+            held = any(blob in str(key.get("public_key", "")).split() for key in keys)
+        except (AttributeError, IndexError, TypeError, ValueError) as error:
+            raise ProviderError(f"GET {path}: unexpected answer {answer!r}: {error!r}") from error
+        if not held:
+            self._attach(pod_id, entry)
+
+    def _attach(self, pod_id: str, public_key: str) -> None:
+        self._json("POST", f"/v0/instances/{pod_id}/ssh/", {"ssh_key": public_key.strip()})
 
     def get(self, pod_id: str) -> Pod | None:
         """None only when Vast answers that the account has no such

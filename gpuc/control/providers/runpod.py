@@ -6,6 +6,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from datetime import datetime
 from http.client import HTTPResponse
 from typing import Any
@@ -238,7 +239,7 @@ class RunPodProvider(Provider):
         except (AttributeError, KeyError, TypeError, ValueError) as error:
             raise ProviderError(f"POST /pods: unexpected answer: {error!r}") from error
 
-    def authorize(self, pod_id: str, public_key: str) -> None:
+    def authorize(self, pod_id: str, public_key: Callable[[], str]) -> None:
         """Nothing: RunPod puts the account's keys on a pod only when it
         starts, so none can be added to a running one. Its adopter needs a
         key the account had then."""

@@ -129,7 +129,6 @@ def test_create_rents_the_offer_by_its_id_with_direct_ssh() -> None:
     provider = RecordedVast(
         {
             ("PUT", "/v0/asks/59244968/"): {"success": True, "new_contract": 4242},
-            ("GET", "/v0/instances/4242/ssh/"): {"success": True, "ssh_keys": "[]"},
             ("POST", "/v0/instances/4242/ssh/"): {"success": True},
         }
     )
@@ -148,7 +147,6 @@ def test_the_key_goes_on_the_instance_not_the_account() -> None:
     provider = RecordedVast(
         {
             ("PUT", "/v0/asks/59244968/"): {"success": True, "new_contract": 4242},
-            ("GET", "/v0/instances/4242/ssh/"): {"success": True, "ssh_keys": "[]"},
             ("POST", "/v0/instances/4242/ssh/"): {"success": True},
         }
     )
@@ -165,7 +163,6 @@ def test_an_instance_the_key_could_not_be_attached_to_is_destroyed() -> None:
     provider = RecordedVast(
         {
             ("PUT", "/v0/asks/59244968/"): {"success": True, "new_contract": 4242},
-            ("GET", "/v0/instances/4242/ssh/"): {"success": True, "ssh_keys": "[]"},
             ("POST", "/v0/instances/4242/ssh/"): Unauthorized("no instance_write"),
             ("DELETE", "/v0/instances/4242/"): {"success": True},
             ("GET", "/v0/instances/4242/"): {"instances": None},
@@ -188,7 +185,7 @@ def test_authorize_attaches_a_key_the_instance_lacks() -> None:
             ("POST", "/v0/instances/4242/ssh/"): {"success": True},
         }
     )
-    provider.authorize("4242", KEY + "\n")
+    provider.authorize("4242", lambda: KEY + "\n")
     assert provider.requests[-1] == ("POST", "/v0/instances/4242/ssh/", {"ssh_key": KEY})
 
 
@@ -198,7 +195,15 @@ def test_authorize_leaves_a_key_the_instance_has_alone() -> None:
     provider = RecordedVast(
         {("GET", "/v0/instances/4242/ssh/"): {"success": True, "ssh_keys": listed}}
     )
-    provider.authorize("4242", KEY)
+    provider.authorize("4242", lambda: KEY)
+    assert [m for m, _, _ in provider.requests] == ["GET"]
+
+
+@pytest.mark.parametrize("answer", [{"ssh_keys": "not json"}, {"ssh_keys": [1]}, []])
+def test_an_unreadable_key_list_is_a_provider_error(answer: Any) -> None:
+    provider = RecordedVast({("GET", "/v0/instances/4242/ssh/"): answer})
+    with pytest.raises(ProviderError, match="unexpected answer"):
+        provider.authorize("4242", lambda: KEY)
     assert [m for m, _, _ in provider.requests] == ["GET"]
 
 
