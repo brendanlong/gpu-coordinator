@@ -12,7 +12,7 @@ from gpuc.control.config import HostNotFound, Settings
 from gpuc.control.providers.base import ProviderError
 from gpuc.control.remote import RemoteError
 from gpuc.host.jobs import HostConfig
-from tests.conftest import load_registry, register_host
+from tests.conftest import load_registry, register_host, unreachable
 from tests.fakeprovider import FakeProvider, PodScript, running_pod
 
 FOREIGN = "other-someone-else"
@@ -259,12 +259,29 @@ def test_a_pod_the_provider_has_never_heard_of_is_not_a_terminate(
     entry is the only thing left to clear."""
     register(pod_id="pod-long-gone")
     answering(monkeypatch, None)
+    unreachable(monkeypatch)
 
     result = terminate(provider, "gpuc-e2e-aaa")
 
     assert (result.terminated, result.forgotten) == (False, True)
     assert any("does not exist at the provider" in note for note in result.notes)
     assert load_registry().hosts == {}
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_a_pod_another_accounts_key_rented_is_neither_ended_nor_forgotten(
+    control_env: Path, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch, force: bool
+) -> None:
+    """The provider has no such pod for this key, and the host answers: it is
+    another account's, still billing (#171)."""
+    register(pod_id="pod-on-the-team-account")
+    answering(monkeypatch, host_payload())
+    unreachable(monkeypatch, answers=True)
+
+    with pytest.raises(teardown.TerminateFailed, match="another account's key"):
+        terminate(provider, "gpuc-e2e-aaa", force=force)
+    assert provider.terminated == []
+    assert "gpuc-e2e-aaa" in load_registry().hosts
 
 
 def test_an_exited_pod_is_ended_without_force(
@@ -296,7 +313,7 @@ def test_a_provider_that_will_not_answer_does_not_read_as_gone(
 
     monkeypatch.setattr(provider, "get", refuse)
 
-    with pytest.raises(ProviderError):
+    with pytest.raises(teardown.TerminateFailed, match="503"):
         terminate(provider, "gpuc-e2e-aaa", force=True)
     assert "gpuc-e2e-aaa" in load_registry().hosts
 

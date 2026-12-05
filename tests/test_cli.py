@@ -36,7 +36,13 @@ from gpuc.control.remote import HostConfigRead, HostSession, RemoteError
 from gpuc.control.status import placement_unknown
 from gpuc.control.submit import JobSpecModel, Prepared, SubmitResult, expand_job_id
 from gpuc.host.jobs import HostConfig
-from tests.conftest import document_of, host_entry, load_registry, register_host
+from tests.conftest import (
+    document_of,
+    host_entry,
+    load_registry,
+    register_host,
+    unreachable,
+)
 from tests.fakehost import FakeHost
 from tests.fakeprovider import FakeProvider, make_offer, running_pod
 from tests.fakes3 import FakeS3Client, fake_s3
@@ -1313,6 +1319,7 @@ def test_logs_of_a_job_whose_rental_has_ended_are_the_mirrors_and_exit_zero(
     _mirrored_log(monkeypatch, "gpuc-pod", job_id)
     monkeypatch.setitem(PROVIDERS, "runpod", lambda *_: FakeProvider())
     _probes(monkeypatch, {"gpuc-pod": RemoteError("gpuc-pod", "printf %s", "must not be asked")})
+    unreachable(monkeypatch)
     capsys.readouterr()
     assert main(["logs", job_id]) == 0
     captured = capsys.readouterr()
@@ -2700,6 +2707,7 @@ def test_host_bootstrap_all_forgets_a_rental_the_provider_no_longer_has(
     register_host(name="pod", kind="rental", ssh="root@1.2.3.4", pod_id="p1")
     bootstrapping(monkeypatch, fail={"pod": BootstrapError("ssh to pod failed")})
     monkeypatch.setitem(PROVIDERS, "runpod", lambda *_: FakeProvider())
+    unreachable(monkeypatch)
     capsys.readouterr()
 
     assert main(["host", "bootstrap", "--all"]) == 0

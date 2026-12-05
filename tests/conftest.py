@@ -524,6 +524,21 @@ def control_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
     yield root
 
 
+def unreachable(monkeypatch: pytest.MonkeyPatch, *, answers: bool = False) -> None:
+    """Every host `remote` dials refuses the connection (or, `answers`, runs
+    the command), without a real ssh: a pod the provider has no record of is
+    only gone if its host is too."""
+    from gpuc.control.transport import CommandResult, TransportError
+
+    class Dialled:
+        def run(self, command: str, **_: object) -> CommandResult:
+            if not answers:
+                raise TransportError(message="ssh: connect to host: Connection refused")
+            return CommandResult("pod", ["sh", "-c", command], 0, "", "")
+
+    monkeypatch.setattr("gpuc.control.remote.transport_for", lambda *_: Dialled())
+
+
 def stub_wait_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """Make `wait`'s poll sleeps instant, and return the list they are recorded in.
 

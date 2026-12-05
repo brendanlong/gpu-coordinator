@@ -13,7 +13,7 @@ from gpuc.control.cli import main
 from gpuc.control.config import Settings
 from gpuc.control.exits import EXIT_OK
 from gpuc.control.status import CardView, HostState, HostView, render
-from tests.conftest import host_entry, load_registry, register_host
+from tests.conftest import host_entry, load_registry, register_host, unreachable
 from tests.fakeprovider import FakeProvider, PodScript, running_pod
 
 FOREIGN = "other-someone-else"
@@ -122,6 +122,7 @@ def test_status_forgets_a_rental_the_provider_no_longer_has(
     """A rental that ended itself is a state, not a host nobody can reach."""
     _register("gpuc-e2e-aaa", "pod1")
     monkeypatch.setitem(PROVIDERS, "runpod", lambda *_: FakeProvider())
+    unreachable(monkeypatch)
     capsys.readouterr()
 
     assert main(["status"]) == EXIT_OK
@@ -138,6 +139,7 @@ def test_status_json_forgets_the_rental_it_just_reported(
     """The document still lists the host; the entry is gone once it is printed."""
     _register("gpuc-e2e-aaa", "pod1")
     monkeypatch.setitem(PROVIDERS, "runpod", lambda *_: FakeProvider())
+    unreachable(monkeypatch)
     capsys.readouterr()
 
     assert main(["status", "--json"]) == EXIT_OK

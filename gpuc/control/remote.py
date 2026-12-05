@@ -486,17 +486,28 @@ Asked = Answered | Unaskable | Gone
 
 
 def rental_state(
-    entry: HostEntry, providers: Providers | None
+    entry: HostEntry,
+    providers: Providers | None,
+    settings: Settings | None = None,
+    session: HostSession | None = None,
 ) -> Unaskable | Gone | tuple[Pod | None, str | None]:
-    """The provider's word on a rental's pod, before any ssh is tried.
+    """The provider's word on a rental's pod, before the host is asked anything.
 
-    A pod the provider reports gone or dead is never dialled: the ssh would
+    A pod the provider reports ended or dead is never dialled: the ssh would
     hang and then print a stack about a refused connection, which tells nobody
     anything. A dead pod is `Unaskable` with the provider's status and the
     two commands that end or forget it, since the provider still bills for
     it. Otherwise the pod (or None for a host that is not rented) and why the
     provider could not be asked, which rides along as a failure rather than
     stopping the host being asked.
+
+    A pod the provider has no record of is `Gone` only if ssh cannot reach
+    it either. "No such pod" is also the answer about one another account
+    rented -- Vast gives it to a personal key about a team's instance -- and
+    reading it as an ending had every command run under the other key forget
+    live rentals (#171). The host answering is the proof it has not ended;
+    its per-pod pinned host key is what stops a stranger on a recycled
+    address passing for it.
     """
     if entry.rental is None:
         return None, None
@@ -509,7 +520,16 @@ def rental_state(
     except ProviderError as exc:
         return None, f"could not read pod {pod_id}: {exc}"
     if pod is None:
-        return Gone(f"pod {pod_id} no longer exists; this rental has ended")
+        try:
+            transport = session.transport if session else transport_for(entry, settings)
+            transport.run("true", timeout=DEFAULT_TIMEOUT_S, check=True)
+        except (TransportError, ConfigError, OSError):
+            return Gone(f"pod {pod_id} no longer exists; this rental has ended")
+        return None, (
+            f"{provider.name} has no pod {pod_id} for this {provider.api_key_env}, but the "
+            f"host answers: it was probably rented with another account's key, which this "
+            f"command needs to see or end it"
+        )
     if provider.is_gone(pod):
         return Gone(f"pod {pod_id} is {pod.status}; this rental has ended", pod)
     if provider.is_dead(pod):
@@ -538,7 +558,7 @@ def ask(
     code. An ssh that fails is `Unaskable` with what ssh said and, after it,
     the provider's complaint if it had one: neither is hidden.
     """
-    state = rental_state(entry, providers)
+    state = rental_state(entry, providers, settings, session)
     if isinstance(state, (Unaskable, Gone)):
         return state
     pod, pod_error = state

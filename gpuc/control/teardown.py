@@ -34,6 +34,7 @@ from gpuc.control.config import (
     forget_host,
 )
 from gpuc.control.providers.base import Pod, Provider, ProviderError, Providers
+from gpuc.control.remote import Gone, Unaskable, rental_state
 
 
 class TerminateError(RuntimeError):
@@ -289,10 +290,15 @@ def terminate(
             raise TerminateRefused(refusal(result))
     if resolved.pod is None:
         # What is being billed, for the result to report -- and whether there
-        # is anything to end at all. A provider that will not answer raises
-        # rather than reading as "gone": forgetting a pod over one bad response
+        # is anything to end at all. A provider that will not answer, or that
+        # has no such pod while the host still answers (another account's),
+        # is refused rather than read as "gone": forgetting a pod over either
         # is how a terminated entry and a running bill part company.
-        resolved.pod = provider.get(resolved.pod_id)
+        assert resolved.entry is not None
+        state = rental_state(resolved.entry, {provider.name: provider}, settings)
+        if isinstance(state, tuple) and state[1] is not None:
+            raise TerminateFailed(f"{resolved.label}: {state[1]}\nNothing was ended.")
+        resolved.pod = state.pod if isinstance(state, (Gone, Unaskable)) else state[0]
     pod = resolved.pod
     if result.unasked:
         result.notes.append(result.unasked)

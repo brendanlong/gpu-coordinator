@@ -884,11 +884,25 @@ def test_a_rental_whose_pod_is_gone_is_forgotten(
     pod = running_pod("gpuc-e2e-aaa", "podGONE")
     provider = FakeProvider([make_offer()])  # never adopted: the provider has no such pod
     _register_reusable(pod, host)
+    host.refuse = 1
     reports: list[str] = []
     assert _matches(provider, reports) == []
-    assert host.commands == []  # no ssh to an address the pod no longer owns
     assert load_registry().hosts == {}
     assert any("forgetting" in line for line in reports)
+
+
+def test_a_rental_the_provider_does_not_know_but_that_answers_is_kept(
+    control_env: Path, ssh_key: Path, host: FakeHost
+) -> None:
+    """Another account's pod (#171): neither forgotten nor offered as a match,
+    since this key could not end or watch it."""
+    pod = running_pod("gpuc-e2e-aaa", "podTEAM")
+    provider = FakeProvider([make_offer()])
+    _register_reusable(pod, host)
+    reports: list[str] = []
+    assert _matches(provider, reports) == []
+    assert pod.name in load_registry().hosts
+    assert any("another account's key" in line for line in reports)
 
 
 def test_the_pod_is_given_its_own_record_of_what_it_was_bought_as(

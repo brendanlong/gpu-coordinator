@@ -306,7 +306,11 @@ Rules, and they are not optional:
 ## Rental specifics (RunPod and Vast.ai)
 
 - `--provider runpod` needs `RUNPOD_API_KEY`, `--provider vast` needs
-  `VAST_API_KEY`. Vast is cheaper and its machines vary: hold its offers to
+  `VAST_API_KEY`. Only the key a pod was rented with can see or end it (a
+  Vast team key and a personal key see different instances), so use the same
+  key in every shell that runs `gpuc` against those hosts; under another key
+  `status` reports the host with "another account's key" and
+  `host terminate` refuses it. Vast is cheaper and its machines vary: hold its offers to
   `--min-inet-down`/`--min-inet-up` (Mb/s), `--min-reliability` (0-1),
   `--min-gpu-ram` (GB), `--min-disk-bw` (MB/s), `--min-tflops` and
   `--country US,CA`, all of which only Vast can search by (on RunPod they are
