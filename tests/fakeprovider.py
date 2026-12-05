@@ -77,6 +77,7 @@ class FakeProvider(Provider):
     api_key_env = "RUNPOD_API_KEY"
     default_image = "runpod/pytorch:test-default"
     clouds = ("SECURE", "COMMUNITY")
+    default_clouds = ("SECURE",)
 
     def __init__(
         self,
