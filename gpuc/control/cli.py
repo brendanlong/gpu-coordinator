@@ -1771,7 +1771,7 @@ def add_rent_flags(parser: argparse.ArgumentParser) -> None:
         "--cloud",
         choices=sorted(CLOUDS),
         help="secure is RunPod's secure cloud or a Vast datacenter host; community is anyone's "
-        "machine, cheaper and less reliable (default secure on RunPod, any on Vast)",
+        "machine, cheaper and less reliable (default secure)",
     )
     parser.add_argument(
         "--country",

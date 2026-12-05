@@ -127,7 +127,7 @@ class RentalOptions:
         return Constraints(
             gpu_names=self.gpu_names,
             max_price_usd_hr=min((cap for cap in caps if cap is not None), default=None),
-            clouds=self.clouds or list(provider.default_clouds),
+            clouds=self.clouds or list(provider.clouds[:1]),
             countries=[country.upper() for country in self.countries],
             cuda_min=self.cuda_min,
             gpu_count=self.gpu_count,

@@ -259,7 +259,6 @@ def test_no_offers_suggests_another_tier_only_where_the_provider_has_tiers(
 ) -> None:
     provider = FakeProvider([])
     provider.clouds = clouds  # type: ignore[assignment]
-    provider.default_clouds = clouds[:1]  # type: ignore[assignment]
     with pytest.raises(ProvisionError, match="no offers match") as error:
         run(provider, host, offline_health)
     assert ("--cloud" in str(error.value)) == bool(clouds)

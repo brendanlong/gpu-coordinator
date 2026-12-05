@@ -231,7 +231,7 @@ def provision(
 
     offers = provider.offers(constraints)
     if not offers:
-        searched = constraints.clouds or provider.default_clouds or provider.clouds
+        searched = constraints.clouds or provider.clouds[:1]
         cloud = ", or try --cloud any" if set(searched) != set(provider.clouds) else ""
         raise ProvisionError(
             f"no offers match {_describe(constraints)}.\n"

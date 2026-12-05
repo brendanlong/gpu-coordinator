@@ -71,8 +71,8 @@ class VastProvider(Provider):
     filters = frozenset(SEARCH_FIELDS)
     clouds = ("SECURE", "COMMUNITY")
     """Secure is a datacenter host (`hosting_type` 1), community anyone's
-    machine: the same split RunPod's tiers make. Both by default, as Vast
-    was searched before it had tiers."""
+    machine: the same split RunPod's tiers make. Secure by default because a
+    cheap non-datacenter A100 came up with no working outbound network (#167)."""
     searches_countries = True
     running_statuses = ("running",)
     dead_statuses = ("exited", "stopped", "destroyed")

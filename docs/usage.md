@@ -183,7 +183,7 @@ The cheapest available match is rented; `--gpu-count` narrows the choice, and
 
 `--cloud secure` rents from RunPod's secure cloud or, on Vast, only datacenter
 hosts; `--cloud community` is anyone's machine, cheaper and less reliable.
-RunPod rents secure unless told otherwise, Vast either.
+Both rent secure unless told otherwise.
 
 Vast.ai is a marketplace of other people's machines, cheaper and more uneven.
 Its offers can be held to floors, each of which only Vast can search by:

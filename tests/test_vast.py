@@ -309,16 +309,19 @@ def test_cloud_any_still_matches_an_offer_recorded_before_vast_had_tiers() -> No
     assert not offer_satisfies(old, Constraints(clouds=["SECURE"]))
 
 
-def test_the_default_tier_is_any_on_vast_and_secure_on_runpod() -> None:
+def test_the_default_tier_is_secure_on_both_providers() -> None:
     plain = RentalOptions(provider="vast", gpu_names=["RTX 4090"])
-    assert plain.constraints(VastProvider(api_key="k"), Settings()).clouds == []
+    assert plain.constraints(VastProvider(api_key="k"), Settings()).clouds == ["SECURE"]
     runpod = RentalOptions(provider="runpod", gpu_names=["A40"])
     assert runpod.constraints(RunPodProvider(api_key="k"), Settings()).clouds == ["SECURE"]
 
 
 def test_country_narrows_the_search_and_the_offers() -> None:
     constraints = RentalOptions(
-        provider="vast", gpu_names=["RTX 4090"], countries=["us", "ca"]
+        provider="vast",
+        gpu_names=["RTX 4090"],
+        clouds=["SECURE", "COMMUNITY"],
+        countries=["us", "ca"],
     ).constraints(VastProvider(api_key="k"), Settings())
     assert search_query(constraints)["geolocation"] == {"in": ["US", "CA"]}
     assert {o.country for o in RecordedVast().offers(constraints)} == {"CA", "US"}

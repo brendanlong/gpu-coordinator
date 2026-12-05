@@ -210,9 +210,7 @@ class Provider(ABC):
     filters: frozenset[str] = frozenset()
     """The `MINIMUMS` this provider's catalog can be searched by."""
     clouds: tuple[Cloud, ...] = ()
-    """Its tiers; empty for a provider without."""
-    default_clouds: tuple[Cloud, ...] = ()
-    """The tiers searched when `--cloud` is not given; empty is every one."""
+    """Its tiers, the first being the default; empty for a provider without."""
     searches_countries: bool = False
     """Whether its offers say where the machine is, for `--country`."""
     dead_statuses: tuple[str, ...] = ("EXITED", "ERROR", "TERMINATED")

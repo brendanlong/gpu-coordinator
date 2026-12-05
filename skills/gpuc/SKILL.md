@@ -311,8 +311,8 @@ Rules, and they are not optional:
   `--min-gpu-ram` (GB), `--min-disk-bw` (MB/s), `--min-tflops` and
   `--country US,CA`, all of which only Vast can search by (on RunPod they are
   a usage error). `--cloud secure` is RunPod's secure cloud or a Vast
-  datacenter host, and the more reliable choice on Vast, whose default is
-  either. `--max-price-per-gpu` caps each card's price where `--max-price`
+  datacenter host, and the default on both; `--cloud community` (or `any`)
+  opts into cheaper, less reliable machines. `--max-price-per-gpu` caps each card's price where `--max-price`
   caps the pod's. `gpuc host quote` shows each offer's tier and location.
 
 - Provisioning to a registered host is about a minute. Rent with a
