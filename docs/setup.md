@@ -140,10 +140,12 @@ These must be the IAM user's long-term keys, not temporary ones from SSO or a
 role, and the temporary keys can do no more than the user can, so an IAM user
 that can only reach your buckets keeps them that way. A rental you trust with
 your own keys, for a job that reads other data from S3 with them, say, is
-rented with `gpuc host rent --trusted`. Each machine decides this for itself:
-to drive a rental another machine rented without trusting it, add it with
-`gpuc host add <name> --pod <id> --untrusted`. Re-adding a host keeps what
-was decided unless `--trusted` or `--untrusted` says otherwise. Buckets encrypted with your own
+rented with `gpuc host rent --trusted`, or adopted with `gpuc host add <name>
+--pod <id> --trusted`; each machine decides this for itself, and a rental is
+untrusted unless it says so. Re-adding a host keeps what was decided unless
+`--trusted` or `--untrusted` says otherwise. Every machine that drives an
+untrusted rental needs the same `s3_bucket`: its keys only reach the mirror
+location that bucket gives it. Buckets encrypted with your own
 KMS key need a trusted host.
 
 ## The web dashboard

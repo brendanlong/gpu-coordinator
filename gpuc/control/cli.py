@@ -1118,7 +1118,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_const",
         const=True,
         help="send its jobs your own AWS keys, as named in their `secrets:`. Without this or "
-        "--untrusted, a new host is trusted and one already registered keeps what it was",
+        "--untrusted, a new host is trusted unless it is a --pod, and one already registered "
+        "keeps what it was",
     )
     trust.add_argument(
         "--untrusted",

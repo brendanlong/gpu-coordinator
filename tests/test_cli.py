@@ -2876,6 +2876,19 @@ def test_host_add_pod_adopts_a_pod_another_machine_created(
     assert "nothing has bootstrapped this pod" not in out
 
 
+def test_an_adopted_pod_is_untrusted_unless_said(
+    control_env: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Someone else's machine whichever command registered it, as a rented one is."""
+    adoptable(monkeypatch, fake_host)
+    assert main(["host", "add", "rented", "--pod", "pod1", "--no-bootstrap"]) == 0
+    assert load_registry().require("gpuc-e2e-aaa").trusted is False
+    assert main(["host", "add", "rented", "--pod", "pod1", "--no-bootstrap"]) == 0
+    assert load_registry().require("gpuc-e2e-aaa").trusted is False
+    assert main(["host", "add", "rented", "--pod", "pod1", "--no-bootstrap", "--trusted"]) == 0
+    assert load_registry().require("gpuc-e2e-aaa").trusted is True
+
+
 def test_host_add_pod_refuses_a_pod_that_is_gone(
     control_env: Path,
     fake_host: FakeHost,

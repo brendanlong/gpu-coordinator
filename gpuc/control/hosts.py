@@ -38,6 +38,7 @@ from gpuc.control.config import (
     load_settings,
     open_registry,
     registry_transaction,
+    trusted_by_default,
 )
 from gpuc.control.connect import Connection, connect_host, push_config
 from gpuc.control.gpuinfo import owned_entries
@@ -326,10 +327,11 @@ def add_host(
     which is what makes a second machine driving a box somebody else set up the
     ordinary path. Flags are explicit overrides of it, and say so.
 
-    `trusted` None trusts a host this machine has not registered and leaves
-    the one it has as it was: re-adding a host is how an entry written by an
-    earlier build is fixed, and must not quietly send real keys to a rental
-    rented untrusted.
+    `trusted` None leaves a host this machine has registered as it was, and
+    gives a new one its kind's default: a rental adopted with `--pod` is
+    untrusted, as a rented one is. Re-adding a host is how an entry written
+    by an earlier build is fixed, and must not quietly send real keys to a
+    rental rented untrusted.
 
     `health` None skips the bootstrap. Otherwise a host whose config names no
     build, or another build than this one, is bootstrapped: a registered host
@@ -380,7 +382,7 @@ def add_host(
             entry = entry.with_cache(python=current.python).model_copy(
                 update={"bootstrapped_at": current.bootstrapped_at}
             )
-        keep = current.trusted if current is not None else True
+        keep = current.trusted if current is not None else trusted_by_default(entry.rental)
         entry = entry.model_copy(update={"trusted": keep if trusted is None else trusted})
         registry.put(entry)
     warnings: list[str] = []
