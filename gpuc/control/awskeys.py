@@ -42,8 +42,8 @@ MAX_DURATION_S = 129_600
 """36 hours, the longest `GetFederationToken` will issue keys for."""
 KEY_VARS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
 TRUST = (
-    "or trust the host with your own keys: `gpuc host rent --trusted`, or `gpuc host add` "
-    "without `--untrusted`"
+    "or trust the host with your own keys: `gpuc host rent --trusted`, or `gpuc host add "
+    "<name> --trusted` again with what it was added with"
 )
 GRANT = (
     "The IAM user whose keys these are needs `sts:GetFederationToken` on "

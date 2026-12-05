@@ -2883,6 +2883,8 @@ def test_an_adopted_pod_is_untrusted_unless_said(
     adoptable(monkeypatch, fake_host)
     assert main(["host", "add", "rented", "--pod", "pod1", "--no-bootstrap"]) == 0
     assert load_registry().require("gpuc-e2e-aaa").trusted is False
+    assert main(["host", "add", "rented", "--pod", "pod1", "--no-bootstrap"]) == 0
+    assert load_registry().require("gpuc-e2e-aaa").trusted is False
     assert main(["host", "add", "rented", "--pod", "pod1", "--no-bootstrap", "--trusted"]) == 0
     assert load_registry().require("gpuc-e2e-aaa").trusted is True
 
