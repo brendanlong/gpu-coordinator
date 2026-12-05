@@ -178,8 +178,12 @@ provider does (case, spaces and an `NVIDIA` prefix do not matter). A name
 picks one GPU type, not a family: list `H100 SXM,H100 PCIe` to take either. A
 name the provider does not have is an error that lists the ones it does.
 The cheapest available match is rented; `--gpu-count` narrows the choice, and
-`gpuc host rent --help` lists the rest. On RunPod, `--cloud community` is
-cheaper and less reliable.
+`gpuc host rent --help` lists the rest. `--max-price` caps the whole pod and
+`--max-price-per-gpu` each card, for comparing GPU types.
+
+`--cloud secure` rents from RunPod's secure cloud or, on Vast, only datacenter
+hosts; `--cloud community` is anyone's machine, cheaper and less reliable.
+Both rent secure unless told otherwise.
 
 Vast.ai is a marketplace of other people's machines, cheaper and more uneven.
 Its offers can be held to floors, each of which only Vast can search by:
@@ -189,7 +193,8 @@ gpuc host rent --provider vast --gpu "RTX 4090" --max-price 0.50 \
   --min-inet-down 500 --min-reliability 0.98 --min-gpu-ram 24
 ```
 
-`--min-inet-up`, `--min-disk-bw` and `--min-tflops` are the others. A machine
+`--min-inet-up`, `--min-disk-bw` and `--min-tflops` are the others, and
+`--country US,CA` keeps to machines in those countries. A machine
 that passes them still has to pass the health check before anything runs on
 it, which downloads from GitHub, PyPI and Hugging Face: the provider's
 bandwidth figures are its own past measurements.

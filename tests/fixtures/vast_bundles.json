@@ -14,7 +14,9 @@
    "reliability2": 0.9505011,
    "disk_space": 193.97614660747865,
    "direct_port_count": 199,
-   "rentable": true
+   "rentable": true,
+   "hosting_type": 1,
+   "geolocation": "Maryland, US"
   },
   {
    "id": 59244968,
@@ -30,7 +32,9 @@
    "reliability2": 0.9952917,
    "disk_space": 1411.275,
    "direct_port_count": 24,
-   "rentable": true
+   "rentable": true,
+   "hosting_type": 0,
+   "geolocation": "Quebec, CA"
   },
   {
    "id": 58777468,
@@ -46,7 +50,9 @@
    "reliability2": 0.9969464,
    "disk_space": 142.81654352699115,
    "direct_port_count": 12,
-   "rentable": true
+   "rentable": true,
+   "hosting_type": 0,
+   "geolocation": "Norway, NO"
   }
  ]
 }

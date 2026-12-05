@@ -18,8 +18,10 @@ from gpuc.control.providers.base import (
     Constraints,
     CreateRefused,
     HttpError,
+    Offer,
     ProviderError,
     Unauthorized,
+    offer_satisfies,
 )
 from gpuc.control.providers.runpod import RunPodProvider
 from gpuc.control.providers.vast import VastProvider, pod_from_api, search_query
@@ -71,7 +73,8 @@ def test_names_match_loosely_and_the_cheapest_comes_first() -> None:
     assert [o.offer_id for o in offers] == ["59244968", "59360049"]
     offer = offers[0]
     assert (offer.name, offer.gpu_ram_gb, offer.cuda_versions) == ("RTX 4090", 24.6, ["13.2"])
-    assert offer.cloud is None and offer.label == "RTX 4090 $0.374/h"
+    assert offer.cloud == "COMMUNITY" and offer.label == "RTX 4090/community $0.374/h"
+    assert (offer.location, offer.country) == ("Quebec, CA", "CA")
 
 
 def test_the_search_carries_every_floor_and_never_the_names() -> None:
@@ -292,14 +295,60 @@ def test_a_floor_the_provider_cannot_search_by_is_a_usage_error() -> None:
         options.constraints(RunPodProvider(api_key="k"), Settings())
 
 
-def test_cloud_is_a_runpod_choice_only() -> None:
-    options = RentalOptions(provider="vast", gpu_names=["RTX 4090"], clouds=["COMMUNITY"])
-    with pytest.raises(UsageError, match="--cloud"):
-        options.constraints(VastProvider(api_key="k"), Settings())
+def test_secure_cloud_on_vast_is_a_datacenter_host() -> None:
+    secure = Constraints(clouds=["SECURE"])
+    assert search_query(secure)["datacenter"] == {"eq": True}
+    assert search_query(Constraints(clouds=["COMMUNITY"]))["datacenter"] == {"eq": False}
+    assert "datacenter" not in search_query(Constraints(clouds=["SECURE", "COMMUNITY"]))
+    assert [o.offer_id for o in RecordedVast().offers(secure)] == ["59360049"]
+
+
+def test_cloud_any_still_matches_an_offer_recorded_before_vast_had_tiers() -> None:
+    old = Offer(name="RTX 4090", price_usd_hr=0.4, cuda_versions=["13.2"])
+    assert offer_satisfies(old, Constraints(clouds=["SECURE", "COMMUNITY"]))
+    assert not offer_satisfies(old, Constraints(clouds=["SECURE"]))
+
+
+def test_the_default_tier_is_secure_on_both_providers() -> None:
     plain = RentalOptions(provider="vast", gpu_names=["RTX 4090"])
-    assert plain.constraints(VastProvider(api_key="k"), Settings()).clouds == []
+    assert plain.constraints(VastProvider(api_key="k"), Settings()).clouds == ["SECURE"]
     runpod = RentalOptions(provider="runpod", gpu_names=["A40"])
     assert runpod.constraints(RunPodProvider(api_key="k"), Settings()).clouds == ["SECURE"]
+
+
+def test_country_narrows_the_search_and_the_offers() -> None:
+    constraints = RentalOptions(
+        provider="vast",
+        gpu_names=["RTX 4090"],
+        clouds=["SECURE", "COMMUNITY"],
+        countries=["us", "ca"],
+    ).constraints(VastProvider(api_key="k"), Settings())
+    assert search_query(constraints)["geolocation"] == {"in": ["US", "CA"]}
+    assert {o.country for o in RecordedVast().offers(constraints)} == {"CA", "US"}
+
+
+def test_country_is_a_usage_error_where_offers_do_not_say_where() -> None:
+    options = RentalOptions(provider="runpod", gpu_names=["A40"], countries=["US"])
+    with pytest.raises(UsageError, match="--country"):
+        options.constraints(RunPodProvider(api_key="k"), Settings())
+
+
+@pytest.mark.parametrize(
+    ("pod_cap", "per_gpu_cap", "expected"),
+    [(None, 0.4, 0.8), (0.5, 0.4, 0.5), (1.0, 0.4, 0.8), (0.6, None, 0.6)],
+)
+def test_a_per_gpu_cap_is_a_pod_cap_at_the_gpu_count(
+    pod_cap: float | None, per_gpu_cap: float | None, expected: float
+) -> None:
+    options = RentalOptions(
+        provider="vast",
+        gpu_names=["RTX 4090"],
+        gpu_count=2,
+        max_price_usd_hr=pod_cap,
+        max_price_per_gpu_usd_hr=per_gpu_cap,
+    )
+    constraints = options.constraints(VastProvider(api_key="k"), Settings())
+    assert constraints.max_price_usd_hr == pytest.approx(expected)
 
 
 # -- the instance ending itself ---------------------------------------------------

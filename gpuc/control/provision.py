@@ -231,10 +231,12 @@ def provision(
 
     offers = provider.offers(constraints)
     if not offers:
-        cloud = ", or try --cloud any" if provider.clouds else ""
+        searched = constraints.clouds or provider.clouds[:1]
+        cloud = ", or try --cloud any" if set(searched) != set(provider.clouds) else ""
         raise ProvisionError(
             f"no offers match {_describe(constraints)}.\n"
-            f"Relax --max-price, add another --gpu{cloud}; availability moves hour to hour."
+            f"Relax --max-price, --max-price-per-gpu, --country or a --min-* floor, add another "
+            f"--gpu{cloud}; availability moves hour to hour."
         )
     deadline = deps.now() + CEILING_MINUTES * 60.0
     progress(
@@ -298,6 +300,8 @@ def _describe(constraints: Constraints) -> str:
         parts.append(f"max-price=${constraints.max_price_usd_hr:.2f}/h")
     if constraints.clouds:
         parts.append(f"cloud={'+'.join(c.lower() for c in constraints.clouds)}")
+    if constraints.countries:
+        parts.append(f"country={','.join(constraints.countries)}")
     parts.append(f"cuda>={constraints.cuda_min}")
     return " ".join(parts)
 

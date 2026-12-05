@@ -3063,3 +3063,10 @@ def test_the_commands_the_dashboard_could_want_live_outside_the_cli() -> None:
     }
     for command, callee in calls.items():
         assert f"{callee}(" in inspect.getsource(command), f"{command.__name__} skips {callee}"
+
+
+@pytest.mark.parametrize("codes", ["USA", "US,UK1", "U"])
+def test_country_codes_are_two_letters(codes: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(["host", "quote", "--provider", "vast", "--gpu", "RTX 4090", "--country", codes])
+    assert "country codes" in capsys.readouterr().err

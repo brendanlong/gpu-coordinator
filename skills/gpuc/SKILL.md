@@ -308,9 +308,12 @@ Rules, and they are not optional:
 - `--provider runpod` needs `RUNPOD_API_KEY`, `--provider vast` needs
   `VAST_API_KEY`. Vast is cheaper and its machines vary: hold its offers to
   `--min-inet-down`/`--min-inet-up` (Mb/s), `--min-reliability` (0-1),
-  `--min-gpu-ram` (GB), `--min-disk-bw` (MB/s) and `--min-tflops`, all of
-  which only Vast can search by (on RunPod they are a usage error, as is
-  `--cloud` on Vast).
+  `--min-gpu-ram` (GB), `--min-disk-bw` (MB/s), `--min-tflops` and
+  `--country US,CA`, all of which only Vast can search by (on RunPod they are
+  a usage error). `--cloud secure` is RunPod's secure cloud or a Vast
+  datacenter host, and the default on both; `--cloud community` (or `any`)
+  opts into cheaper, less reliable machines. `--max-price-per-gpu` caps each card's price where `--max-price`
+  caps the pod's. `gpuc host quote` shows each offer's tier and location.
 
 - Provisioning to a registered host is about a minute. Rent with a
   `--gpu-count` that fits the spec's `gpus:`; submit checks it only once the

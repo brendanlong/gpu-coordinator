@@ -531,7 +531,9 @@ def rental_options(args: argparse.Namespace) -> RentalOptions:
         provider=args.provider,
         gpu_names=[name.strip() for name in (args.gpu or "").split(",") if name.strip()],
         max_price_usd_hr=args.max_price,
+        max_price_per_gpu_usd_hr=args.max_price_per_gpu,
         clouds=CLOUDS[args.cloud] if args.cloud else [],
+        countries=args.country or [],
         cuda_min=args.cuda_min,
         gpu_count=args.gpu_count,
         minimums={key: getattr(args, key) for key in MINIMUMS if getattr(args, key) is not None},
@@ -1731,6 +1733,16 @@ def _at_least_one(raw: str) -> int:
     return value
 
 
+def _country_codes(raw: str) -> list[str]:
+    """Two letters each, so `USA` or `UK` (Vast says `GB`) is an error here
+    rather than a search that silently finds nothing."""
+    codes = [code.strip().upper() for code in raw.split(",") if code.strip()]
+    bad = [code for code in codes if len(code) != 2 or not code.isalpha()]
+    if bad:
+        raise argparse.ArgumentTypeError(f"not two-letter country codes: {', '.join(bad)}")
+    return codes
+
+
 def add_rent_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--provider", required=True, choices=sorted(PROVIDERS), help="who to rent from"
@@ -1749,10 +1761,23 @@ def add_rent_flags(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--max-price", type=float, help="USD per hour, for the whole pod")
     parser.add_argument(
+        "--max-price-per-gpu",
+        type=float,
+        metavar="USD",
+        help="USD per hour for each GPU, multiplied by --gpu-count into a cap on the pod; "
+        "with --max-price too, the lower cap wins",
+    )
+    parser.add_argument(
         "--cloud",
         choices=sorted(CLOUDS),
-        help="RunPod only: which tier to buy from; community is cheaper and less reliable "
-        "(default secure)",
+        help="secure is RunPod's secure cloud or a Vast datacenter host; community is anyone's "
+        "machine, cheaper and less reliable (default secure)",
+    )
+    parser.add_argument(
+        "--country",
+        type=_country_codes,
+        metavar="CODES",
+        help="Vast only: comma-separated two-letter country codes the machine may be in (US,CA)",
     )
     for key, flag in MINIMUMS.items():
         parser.add_argument(
