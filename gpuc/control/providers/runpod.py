@@ -78,6 +78,7 @@ class RunPodProvider(Provider):
     api_key_env = "RUNPOD_API_KEY"
     default_image = IMAGE
     clouds = ("SECURE", "COMMUNITY")
+    default_clouds = ("SECURE",)
 
     def _open(
         self,
@@ -142,7 +143,7 @@ class RunPodProvider(Provider):
 
     def offers(self, constraints: Constraints) -> list[Offer]:
         found: list[Offer] = []
-        for cloud in constraints.clouds or self.clouds[:1]:
+        for cloud in constraints.clouds or self.default_clouds:
             params: dict[str, Any] = {
                 "include": "AVAILABILITY",
                 "product": "POD",

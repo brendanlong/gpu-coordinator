@@ -72,6 +72,8 @@ class Constraints(BaseModel):
     max_price_usd_hr: float | None = None
     clouds: list[Cloud] = Field(default_factory=list)
     """Empty is any: a provider with no tiers has nothing to choose from."""
+    countries: list[str] = Field(default_factory=list)
+    """ISO country codes the machine may be in; empty is anywhere."""
     cuda_min: str = DEFAULT_CUDA_MIN
     gpu_count: int = 1
     disk_gb: int = DEFAULT_DISK_GB
@@ -102,6 +104,16 @@ class Offer(TolerantModel):
     reliability: float | None = None
     """What the provider says about the machine, for `Constraints.minimums`.
     None is unknown, and an unknown never meets a floor."""
+    location: str | None = None
+    """Where the machine is, in the provider's words, ending in its country
+    code (Vast's `Texas, US`)."""
+
+    @property
+    def country(self) -> str | None:
+        if not self.location:
+            return None
+        code = self.location.rsplit(",", 1)[-1].strip().upper()
+        return code if len(code) == 2 else None
 
     @property
     def label(self) -> str:
@@ -135,6 +147,8 @@ def offer_satisfies(offer: Offer, constraints: Constraints) -> bool:
     if cap is not None and offer.price_usd_hr > cap:
         return False
     if constraints.clouds and offer.cloud not in constraints.clouds:
+        return False
+    if constraints.countries and offer.country not in constraints.countries:
         return False
     for key, floor in constraints.minimums.items():
         value = getattr(offer, key, None)
@@ -194,7 +208,11 @@ class Provider(ABC):
     filters: frozenset[str] = frozenset()
     """The `MINIMUMS` this provider's catalog can be searched by."""
     clouds: tuple[Cloud, ...] = ()
-    """Its tiers, the first being the default; empty for a provider without."""
+    """Its tiers; empty for a provider without."""
+    default_clouds: tuple[Cloud, ...] = ()
+    """The tiers searched when `--cloud` is not given; empty is every one."""
+    searches_countries: bool = False
+    """Whether its offers say where the machine is, for `--country`."""
     dead_statuses: tuple[str, ...] = ("EXITED", "ERROR", "TERMINATED")
     """Pod statuses nothing can run on. A pod in one is a failed host."""
     gone_statuses: tuple[str, ...] = ("TERMINATED",)

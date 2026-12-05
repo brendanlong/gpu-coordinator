@@ -81,8 +81,10 @@ class RentalOptions:
     provider: str
     gpu_names: list[str]
     max_price_usd_hr: float | None = None
+    max_price_per_gpu_usd_hr: float | None = None
     clouds: list[Cloud] = field(default_factory=list[Cloud])
     """Empty is the provider's default tier."""
+    countries: list[str] = field(default_factory=list[str])
     cuda_min: str = DEFAULT_CUDA_MIN
     gpu_count: int = 1
     minimums: dict[str, float] = field(default_factory=dict[str, float])
@@ -106,7 +108,9 @@ class RentalOptions:
                 "short or full, ignoring case and spaces."
             )
         if self.clouds and not provider.clouds:
-            raise UsageError(f"--cloud chooses a RunPod tier; {provider.name} has none")
+            raise UsageError(f"--cloud chooses a tier; {provider.name} has none")
+        if self.countries and not provider.searches_countries:
+            raise UsageError(f"{provider.name} cannot be searched by --country")
         unsupported = [MINIMUMS[key] for key in self.minimums if key not in provider.filters]
         if unsupported:
             raise UsageError(
@@ -117,10 +121,14 @@ class RentalOptions:
                     else ""
                 )
             )
+        caps = [self.max_price_usd_hr]
+        if self.max_price_per_gpu_usd_hr is not None:
+            caps.append(self.max_price_per_gpu_usd_hr * self.gpu_count)
         return Constraints(
             gpu_names=self.gpu_names,
-            max_price_usd_hr=self.max_price_usd_hr,
-            clouds=self.clouds or list(provider.clouds[:1]),
+            max_price_usd_hr=min((cap for cap in caps if cap is not None), default=None),
+            clouds=self.clouds or list(provider.default_clouds),
+            countries=[country.upper() for country in self.countries],
             cuda_min=self.cuda_min,
             gpu_count=self.gpu_count,
             disk_gb=self.disk_gb if self.disk_gb is not None else settings.disk_gb,
@@ -225,6 +233,7 @@ def _quote_line(offer: Offer, gpu_count: int) -> str:
 
 
 _QUOTED_FACTS: dict[str, str] = {
+    "location": "{}",
     "gpu_ram_gb": "{:.0f}GB",
     "tflops": "{:.0f} TFLOPS",
     "inet_down_mbps": "down {:.0f}Mbps",
@@ -233,7 +242,7 @@ _QUOTED_FACTS: dict[str, str] = {
     "reliability": "reliability {:.3f}",
 }
 """The `Offer` facts a quote shows where the provider gives them: those
-`--min-*` can hold an offer to."""
+`--country` and `--min-*` can hold an offer to."""
 
 
 def _rental_search(

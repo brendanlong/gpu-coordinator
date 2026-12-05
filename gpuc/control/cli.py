@@ -531,7 +531,9 @@ def rental_options(args: argparse.Namespace) -> RentalOptions:
         provider=args.provider,
         gpu_names=[name.strip() for name in (args.gpu or "").split(",") if name.strip()],
         max_price_usd_hr=args.max_price,
+        max_price_per_gpu_usd_hr=args.max_price_per_gpu,
         clouds=CLOUDS[args.cloud] if args.cloud else [],
+        countries=[code.strip() for code in (args.country or "").split(",") if code.strip()],
         cuda_min=args.cuda_min,
         gpu_count=args.gpu_count,
         minimums={key: getattr(args, key) for key in MINIMUMS if getattr(args, key) is not None},
@@ -1749,10 +1751,22 @@ def add_rent_flags(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--max-price", type=float, help="USD per hour, for the whole pod")
     parser.add_argument(
+        "--max-price-per-gpu",
+        type=float,
+        metavar="USD",
+        help="USD per hour for each GPU: --max-price divided by --gpu-count, for comparing "
+        "GPU types; with --max-price too, the lower cap wins",
+    )
+    parser.add_argument(
         "--cloud",
         choices=sorted(CLOUDS),
-        help="RunPod only: which tier to buy from; community is cheaper and less reliable "
-        "(default secure)",
+        help="secure is RunPod's secure cloud or a Vast datacenter host; community is anyone's "
+        "machine, cheaper and less reliable (default secure on RunPod, any on Vast)",
+    )
+    parser.add_argument(
+        "--country",
+        metavar="CODES",
+        help="Vast only: comma-separated two-letter country codes the machine may be in (US,CA)",
     )
     for key, flag in MINIMUMS.items():
         parser.add_argument(

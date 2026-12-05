@@ -19,6 +19,7 @@ from gpuc._version import user_agent
 
 from .base import (
     LOG_TAIL_LINES,
+    Cloud,
     Constraints,
     CreateRefused,
     HttpError,
@@ -59,6 +60,8 @@ SEARCH_FIELDS: dict[str, str] = {
     "reliability": "reliability",
 }
 """Each `MINIMUMS` key, by the search field it is a floor on."""
+HOSTING_TYPES: dict[int, Cloud] = {1: "SECURE", 0: "COMMUNITY"}
+"""An offer's `hosting_type`, datacenter or not, as the tier `--cloud` names."""
 
 
 class VastProvider(Provider):
@@ -66,6 +69,11 @@ class VastProvider(Provider):
     api_key_env = "VAST_API_KEY"
     default_image = IMAGE
     filters = frozenset(SEARCH_FIELDS)
+    clouds = ("SECURE", "COMMUNITY")
+    """Secure is a datacenter host (`hosting_type` 1), community anyone's
+    machine: the same split RunPod's tiers make. Both by default, as Vast
+    was searched before it had tiers."""
+    searches_countries = True
     running_statuses = ("running",)
     dead_statuses = ("exited", "stopped", "destroyed")
     """Not `offline` or `unknown`: those are Vast losing touch with the
@@ -259,6 +267,10 @@ def search_query(constraints: Constraints) -> dict[str, Any]:
     }
     if constraints.max_price_usd_hr is not None:
         query["dph_total"] = {"lte": constraints.max_price_usd_hr}
+    if len(set(constraints.clouds)) == 1:
+        query["datacenter"] = {"eq": constraints.clouds[0] == "SECURE"}
+    if constraints.countries:
+        query["geolocation"] = {"in": constraints.countries}
     for key, floor in constraints.minimums.items():
         query[SEARCH_FIELDS[key]] = {"gte": floor * MB_PER_GB if key == "gpu_ram_gb" else floor}
     return query
@@ -267,10 +279,12 @@ def search_query(constraints: Constraints) -> dict[str, Any]:
 def offer_from_api(row: dict[str, Any]) -> Offer:
     gpu_ram = row.get("gpu_ram")
     cuda = row.get("cuda_max_good")
+    hosting = row.get("hosting_type")
     return Offer(
         gpu_id=str(row.get("gpu_name") or ""),
         name=str(row.get("gpu_name") or ""),
         price_usd_hr=float(row.get("dph_total") or 0.0),
+        cloud=HOSTING_TYPES.get(hosting) if isinstance(hosting, int) else None,
         availability="HIGH",
         cuda_versions=[f"{float(cuda):g}"] if cuda else [],
         offer_id=str(row.get("id") or ""),
@@ -280,6 +294,7 @@ def offer_from_api(row: dict[str, Any]) -> Offer:
         inet_up_mbps=_number(row.get("inet_up")),
         disk_bw_mbps=_number(row.get("disk_bw")),
         reliability=_number(row.get("reliability2", row.get("reliability"))),
+        location=str(row["geolocation"]) if row.get("geolocation") else None,
     )
 
 
