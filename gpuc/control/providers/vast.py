@@ -171,7 +171,7 @@ class VastProvider(Provider):
         if not contract:
             raise ProviderError(f"PUT /v0/asks/{offer.offer_id}/: unexpected answer: {created!r}")
         try:
-            self._json("POST", f"/v0/instances/{contract}/ssh/", {"ssh_key": public_key.strip()})
+            self.authorize(str(contract), public_key)
         except BaseException:
             self.terminate_confirmed(str(contract), report=lambda _: None)
             raise
@@ -183,6 +183,19 @@ class VastProvider(Provider):
             gpu_name=offer.name,
             gpu_count=constraints.gpu_count,
         )
+
+    def authorize(self, pod_id: str, public_key: str) -> None:
+        """Attach the key unless the instance already has it: adopting a pod
+        is repeatable, and Vast does not document what a second attach of
+        the same key does."""
+        entry = public_key.strip()
+        blob = entry.split()[1]
+        listed = (self._json("GET", f"/v0/instances/{pod_id}/ssh/") or {}).get("ssh_keys") or []
+        # Documented as a JSON-encoded string, not a list.
+        keys = json.loads(listed) if isinstance(listed, str) else listed
+        if any(blob in str(key.get("public_key", "")).split() for key in keys):
+            return
+        self._json("POST", f"/v0/instances/{pod_id}/ssh/", {"ssh_key": entry})
 
     def get(self, pod_id: str) -> Pod | None:
         """None only when Vast answers that the account has no such

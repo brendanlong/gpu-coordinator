@@ -322,6 +322,11 @@ class Provider(ABC):
         """Rent `offer` as `name`, reachable as root over ssh with `public_key`."""
 
     @abstractmethod
+    def authorize(self, pod_id: str, public_key: str) -> None:
+        """Let `public_key` reach the running pod `pod_id` over ssh, so a
+        client other than the one that rented it can adopt it."""
+
+    @abstractmethod
     def get(self, pod_id: str) -> Pod | None: ...
 
     @abstractmethod
