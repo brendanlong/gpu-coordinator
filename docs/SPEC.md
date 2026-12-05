@@ -76,7 +76,9 @@ backup destinations. Adding another of either changes nothing else in this docum
   draining its uploads. Nothing on a client watches a rental after handoff.
 - **A user can end a rental**, in one command, whether or not it's still busy.
 - **A rental that has ended is a state, not a failure.** A client that finds
-  the pod gone forgets its record of that host and says so.
+  the pod gone forgets its record of that host and says so. A provider
+  that does not know the pod is not proof it is gone while the host still
+  answers: it may have been rented under another account.
 - **Any client whose SSH key reaches a host can drive it, without conflict**,
   and sees the same queue, jobs and configuration. Nothing about the client that set the host up
   matters afterwards, including for a rental another machine rented.

@@ -34,6 +34,7 @@ from gpuc.control.config import (
     forget_host,
 )
 from gpuc.control.providers.base import Pod, Provider, ProviderError, Providers
+from gpuc.control.remote import Unaskable, rental_state
 
 
 class TerminateError(RuntimeError):
@@ -80,6 +81,9 @@ class Termination:
     unasked: str | None = None
     """Why it did not answer, when it was asked and did not. None under
     `--force`, which does not ask."""
+    provider_error: str | None = None
+    """Why the provider gave no pod for a host that answered: a failed read, or
+    no record under this key of a pod another account rented."""
     nothing_can_run: bool = False
     """The provider itself said the pod is stopped, terminated or missing, so
     nothing on it can be running and the host is owed no question. Not the
@@ -211,6 +215,8 @@ def inspect(target: Target, settings: Settings) -> Termination:
             )
         return result
     result.checked = True
+    if view.pod is None:
+        result.provider_error = view.error
     result.running = [status_mod.job_label(job) for job in view.running]
     result.queued = [status_mod.job_label(job) for job in view.queue]
     result.outputs_pending = [status_mod.job_label(job) for job in view.outputs_at_risk]
@@ -289,17 +295,33 @@ def terminate(
             raise TerminateRefused(refusal(result))
     if resolved.pod is None:
         # What is being billed, for the result to report -- and whether there
-        # is anything to end at all. A provider that will not answer raises
-        # rather than reading as "gone": forgetting a pod over one bad response
-        # is how a terminated entry and a running bill part company.
-        resolved.pod = provider.get(resolved.pod_id)
+        # is anything to end at all. Without `--force`, `inspect` has asked
+        # already. A provider that will not answer, or that has no such pod
+        # while the host may still be there (another account's), is refused
+        # rather than read as "gone": forgetting a pod over either is how a
+        # terminated entry and a running bill part company.
+        assert resolved.entry is not None
+        why = result.provider_error
+        if force:
+            state = rental_state(resolved.entry, {provider.name: provider}, settings)
+            if isinstance(state, tuple):
+                resolved.pod, why = state
+            else:
+                resolved.pod = state.pod
+                why = state.reason if isinstance(state, Unaskable) and not state.pod else None
+        if why is not None:
+            raise TerminateFailed(f"{resolved.label}: {why}\nNothing was ended.")
     pod = resolved.pod
     if result.unasked:
         result.notes.append(result.unasked)
         report(f"note: {result.unasked}")
 
     if pod is None or provider.is_gone(pod):
-        gone = "is already terminated" if pod else "does not exist at the provider"
+        gone = (
+            "is already terminated"
+            if pod
+            else "does not exist at the provider, and nothing answers at its address"
+        )
         result.notes.append(f"pod {resolved.pod_id} {gone}; nothing was billing")
     else:
         if provider.is_dead(pod):

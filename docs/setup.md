@@ -77,7 +77,10 @@ gpuc submit job.yaml --host <the name it printed>
 
 Your `ssh_key`'s public half is added to the RunPod account the first time,
 and to each Vast instance as it is rented. A Vast team's API key (made in the
-team's context) rents on the team's credit.
+team's context) rents on the team's credit, and only that key can see or end
+the team's instances: every machine and shell driving them needs the same
+`VAST_API_KEY`. Under another key, `status` reports such a host with an error
+saying so and `host terminate` refuses it.
 Vast.ai is cheaper and its machines vary more. Choosing GPUs, the floors that
 keep slow Vast machines out, renting more than one and ending a pod early are
 in [usage.md](usage.md#rentals).

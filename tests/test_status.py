@@ -23,9 +23,9 @@ from gpuc.control.status import (
     queue_placement,
     render,
 )
-from gpuc.control.transport import TransportError
+from gpuc.control.transport import CommandResult, TransportError
 from gpuc.host.jobs import HostConfig
-from tests.conftest import ago, host_entry
+from tests.conftest import ago, host_entry, unreachable
 from tests.fakeprovider import FakeProvider
 
 GPU = "GPU-a"
@@ -216,11 +216,30 @@ def _runpod_entry() -> HostEntry:
     )
 
 
-def test_a_host_whose_pod_is_gone_says_so_instead_of_trying_ssh() -> None:
-    def explode(*_: Any, **__: Any) -> Any:
-        raise AssertionError("status must not ssh to a pod that no longer exists")
+class _AnsweringSession:
+    """A host that answers `status`, reached through `transport`."""
 
-    view = gather(_runpod_entry(), session=cast(Any, explode), providers=_providers())
+    def __init__(self, transport: Any) -> None:
+        self.transport = transport
+        self.config = HostConfig()
+
+    def host_json(self, *_: Any, **__: Any) -> Any:
+        return payload()
+
+
+class _Transport:
+    def __init__(self, answers: bool) -> None:
+        self.answers = answers
+
+    def run(self, command: str, **_: Any) -> Any:
+        if not self.answers:
+            raise TransportError(message="ssh: connect to host 1.2.3.4 port 22: Connection refused")
+        return CommandResult("gpuc-e2e-1", ["sh", "-c", command], 0, "", "")
+
+
+def test_a_pod_the_provider_does_not_know_and_ssh_cannot_reach_is_gone() -> None:
+    session = _AnsweringSession(_Transport(answers=False))
+    view = gather(_runpod_entry(), session=cast(Any, session), providers=_providers())
     assert view.gone and not view.reachable
     assert "no longer exists" in (view.error or "")
     # The rental ended, which is not a host the command could not read.
@@ -229,6 +248,27 @@ def test_a_host_whose_pod_is_gone_says_so_instead_of_trying_ssh() -> None:
     assert "GONE" in text and "ERROR" not in text
     assert "this rental has ended" in text
     assert "host probe" not in text
+
+
+def test_a_pod_the_provider_does_not_know_but_whose_host_answers_is_not_gone() -> None:
+    """What a personal Vast key is told about a team's instance (#171): the
+    host is asked as usual, and the provider's silence is its error."""
+    session = _AnsweringSession(_Transport(answers=True))
+    view = gather(_runpod_entry(), session=cast(Any, session), providers=_providers())
+    assert view.state is HostState.ANSWERED and not view.gone
+    assert "another account's key" in (view.failure or "")
+    assert "RUNPOD_API_KEY" in render(view)
+
+
+def test_a_pod_the_provider_does_not_know_whose_ssh_times_out_is_not_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A timeout proves nothing: a busy sshd under another account's key must
+    not cost a live rental its entry."""
+    unreachable(monkeypatch, says="ssh: connect to host 1.2.3.4 port 22: Connection timed out")
+    view = gather(_runpod_entry(), providers=_providers())
+    assert view.state is HostState.UNASKABLE and not view.gone
+    assert "could not tell" in (view.failure or "")
 
 
 def test_a_terminated_pod_reads_as_gone_too() -> None:

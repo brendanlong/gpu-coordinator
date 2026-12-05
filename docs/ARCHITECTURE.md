@@ -545,8 +545,12 @@ hold to, whatever the flags:
   `Answered` (a payload), `Unaskable` (it could not be asked, with the one-line
   reason: ssh failed, the provider still has the pod and nothing can run on
   it, the provider could not be read; the host may still hold its jobs and
-  nothing is inferred) or `Gone` (the provider reports the pod terminated or
-  missing; nothing failed). Everything that talks to a host consumes those
+  nothing is inferred) or `Gone` (the provider reports the pod terminated, or
+  does not know it and ssh finds nothing at its address -- refused,
+  unroutable, another host key; nothing failed). A pod the provider does not
+  know but whose host answers is `Answered` with that as its provider error,
+  since another account's key may have rented it; one whose ssh proves
+  neither (a timeout) is `Unaskable`. Everything that talks to a host consumes those
   three and no other spelling of them; the provider's own vocabulary is
   translated once, in `ask`, and a rental is looked up at its provider there
   and nowhere else. **One rule says what the trouble costs**
@@ -933,8 +937,8 @@ the same submit path as every other host.
    match. Busy matches are listed and the rent goes on. A rental whose pod the
    provider could not be asked about is reported, never taken for "no match".
    Local and ssh hosts are never compared: one may be a host this work is not
-   allowed to use. Nor are rentals not registered on this machine. A registered pod the provider no longer
-   has is forgotten rather than dialled.
+   allowed to use. Nor are rentals not registered on this machine. A registered rental `ask` calls `Gone`
+   is forgotten.
    `host quote` takes the same flags, runs this step and the same
    `Provider.offers` search, and stops there: it creates nothing, so the
    offers it lists are the ones the rent would try, in order, as long as the

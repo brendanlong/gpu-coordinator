@@ -712,7 +712,7 @@ def bootstrap_every_host(
             report(f"\n{tally.render()}")
             raise
         except (BootstrapError, ConfigError, RemoteError, TransportError) as exc:
-            state = rental_state(entry, providers)
+            state = rental_state(entry, providers, settings)
             if isinstance(state, Gone):
                 report(f"{state.reason}; forgetting this host")
                 tally.record(entry, "gone")
