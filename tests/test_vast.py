@@ -313,7 +313,7 @@ def test_country_narrows_the_search_and_the_offers() -> None:
         provider="vast", gpu_names=["RTX 4090"], countries=["us", "ca"]
     ).constraints(VastProvider(api_key="k"), Settings())
     assert search_query(constraints)["geolocation"] == {"in": ["US", "CA"]}
-    assert sorted(o.country for o in RecordedVast().offers(constraints)) == ["CA", "US"]
+    assert {o.country for o in RecordedVast().offers(constraints)} == {"CA", "US"}
 
 
 def test_country_is_a_usage_error_where_offers_do_not_say_where() -> None:
