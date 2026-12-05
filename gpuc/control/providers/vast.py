@@ -138,8 +138,10 @@ class VastProvider(Provider):
         """Rent the machine behind `offer`, then attach `public_key` to it.
         The key goes on the instance, not the account, because a team account
         cannot hold ssh keys (`team_ssh_keys_not_supported`) and a team's key
-        is how its credit is spent. The CUDA floor and the GPU count were the
-        search's: a Vast offer is already one machine with them."""
+        is how its credit is spent. An instance the key could not be attached
+        to is destroyed here, by the id only this call knows. The CUDA floor
+        and the GPU count were the search's: a Vast offer is already one
+        machine with them."""
         if not name.startswith(self.prefix):
             raise ProviderError(f"instance label {name!r} must start with {self.prefix!r}")
         body = {
@@ -159,8 +161,12 @@ class VastProvider(Provider):
             raise
         contract = (created or {}).get("new_contract")
         if not contract:
-            raise ProviderError(f"PUT /asks/{offer.offer_id}/: unexpected answer: {created!r}")
-        self._json("POST", f"/v0/instances/{contract}/ssh/", {"ssh_key": public_key.strip()})
+            raise ProviderError(f"PUT /v0/asks/{offer.offer_id}/: unexpected answer: {created!r}")
+        try:
+            self._json("POST", f"/v0/instances/{contract}/ssh/", {"ssh_key": public_key.strip()})
+        except BaseException:
+            self.terminate_confirmed(str(contract), report=lambda _: None)
+            raise
         return Pod(
             id=str(contract),
             name=name,
@@ -176,12 +182,12 @@ class VastProvider(Provider):
         read as gone over one is forgotten while it bills."""
         payload = self._json("GET", f"/v0/instances/{pod_id}/")
         if not isinstance(payload, dict) or "instances" not in payload:
-            raise ProviderError(f"GET /instances/{pod_id}/: unexpected answer: {payload!r}")
+            raise ProviderError(f"GET /v0/instances/{pod_id}/: unexpected answer: {payload!r}")
         instance = payload["instances"]
         if instance is None:
             return None
         if not isinstance(instance, dict):
-            raise ProviderError(f"GET /instances/{pod_id}/: unexpected answer: {payload!r}")
+            raise ProviderError(f"GET /v0/instances/{pod_id}/: unexpected answer: {payload!r}")
         return pod_from_api(instance)
 
     def logs(self, pod_id: str) -> str:
@@ -222,8 +228,11 @@ class VastProvider(Provider):
             query = {"limit": str(LIST_PAGE_SIZE)}
             if token:
                 query["after_token"] = token
-            payload = self._json("GET", "/v1/instances/?" + urllib.parse.urlencode(query)) or {}
-            pods.extend(pod_from_api(row) for row in payload.get("instances") or [])
+            path = "/v1/instances/?" + urllib.parse.urlencode(query)
+            payload = self._json("GET", path)
+            if not isinstance(payload, dict) or not isinstance(payload.get("instances"), list):
+                raise ProviderError(f"GET {path}: unexpected answer: {payload!r}"[:500])
+            pods.extend(pod_from_api(row) for row in payload["instances"])
             token = payload.get("next_token")
             if not token:
                 return pods

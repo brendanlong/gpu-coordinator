@@ -44,6 +44,8 @@ class RecordedRunPod(RunPodProvider):
             assert params is not None
             tier = str(params["cloud"]).lower()
             return json.loads((FIXTURES / f"catalog_gpus_{tier}.json").read_text())
+        if (method, path) == ("POST", "/pods"):
+            return {"id": "p1", "name": body["name"], "status": "CREATED"}
         if path == "/pods":
             return {"pods": self.pods}
         if (method, path) == ("GET", "/account/ssh-keys"):
@@ -182,10 +184,9 @@ def test_create_merges_the_key_into_the_accounts_once() -> None:
     provider.ssh_keys = ["ssh-ed25519 AAAAother desktop"]
     offer = provider.offers(Constraints(gpu_names=["A40"]))[0]
     for _ in range(2):
-        with pytest.raises(ProviderError):
-            provider.create(
-                offer, "gpuc-x", image="img", constraints=Constraints(disk_gb=20), public_key=KEY
-            )
+        provider.create(
+            offer, "gpuc-x", image="img", constraints=Constraints(disk_gb=20), public_key=KEY
+        )
     assert provider.ssh_keys == ["ssh-ed25519 AAAAother desktop", KEY]
 
 

@@ -134,7 +134,7 @@ def test_create_rents_the_offer_by_its_id_with_direct_ssh() -> None:
         offer, "gpuc-e2e-abc123", image="img", constraints=Constraints(disk_gb=20), public_key=KEY
     )
     assert pod.id == "4242"
-    _, _, body = provider.requests[-2]
+    body = next(b for m, p, b in provider.requests if (m, p) == ("PUT", "/v0/asks/59244968/"))
     assert body["runtype"] == "ssh_direct" and body["disk"] == 20 and body["image"] == "img"
     assert body["label"] == "gpuc-e2e-abc123"
 
@@ -152,6 +152,25 @@ def test_the_key_goes_on_the_instance_not_the_account() -> None:
         offer, "gpuc-e2e-abc123", image="img", constraints=Constraints(), public_key=KEY + "\n"
     )
     assert provider.requests[-1] == ("POST", "/v0/instances/4242/ssh/", {"ssh_key": KEY})
+
+
+def test_an_instance_the_key_could_not_be_attached_to_is_destroyed() -> None:
+    """Even when the attach is refused outright, which provisioning takes
+    for a create that made nothing."""
+    provider = RecordedVast(
+        {
+            ("PUT", "/v0/asks/59244968/"): {"success": True, "new_contract": 4242},
+            ("POST", "/v0/instances/4242/ssh/"): Unauthorized("no instance_write"),
+            ("DELETE", "/v0/instances/4242/"): {"success": True},
+            ("GET", "/v0/instances/4242/"): {"instances": None},
+        }
+    )
+    offer = provider.offers(Constraints(gpu_names=["RTX 4090"]))[0]
+    with pytest.raises(Unauthorized):
+        provider.create(
+            offer, "gpuc-e2e-abc123", image="img", constraints=Constraints(), public_key=KEY
+        )
+    assert ("DELETE", "/v0/instances/4242/", None) in provider.requests
 
 
 def test_list_follows_every_page() -> None:
