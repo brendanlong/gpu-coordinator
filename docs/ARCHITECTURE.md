@@ -989,9 +989,10 @@ the same submit path as every other host.
 A host this machine does not trust never receives the submitter's AWS keys.
 Trust is the registry entry's (`trusted`), never the host's config: a host
 that could say it was trusted would decide what it is sent. `host rent`
-registers a rental untrusted unless `--trusted`. `host add` takes `--trusted`
-or `--untrusted`; with neither, a new host is trusted and a registered one
-keeps what it was. An entry with no `trusted` is untrusted if it is a rental.
+and `host add --pod` register a rental untrusted unless `--trusted`. `host
+add` takes `--trusted` or `--untrusted`; with neither, a new host other than
+a rental is trusted and a registered one keeps what it was. An entry with no
+`trusted` is untrusted if it is a rental.
 An untrusted host's `s3_prefix` must be the one this machine would give it,
 and no scoped location may hold `*` or `?`: the prefix is the host's config,
 so it would otherwise choose what its keys reach.

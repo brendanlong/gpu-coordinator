@@ -231,6 +231,11 @@ class Rental(TolerantModel):
     pod_id: str = ""
 
 
+def trusted_by_default(rental: object) -> bool:
+    """A rental is someone else's machine; anything else is the user's own."""
+    return rental is None
+
+
 class HostEntry(TolerantModel):
     """How to reach one host, plus what this machine last saw on it.
 
@@ -256,13 +261,14 @@ class HostEntry(TolerantModel):
     rental: Rental | None = None
     trusted: bool = True
     """Is this host given the submitter's own AWS keys, or keys narrowed to
-    what it uploads (`awskeys`)? A rental starts untrusted unless rented
-    `--trusted`, and every other host trusted unless added `--untrusted`.
+    what it uploads (`awskeys`)? A rental starts untrusted unless rented or
+    added `--trusted`, however it came to be registered: it is someone
+    else's machine whichever command found it. Every other host starts
+    trusted unless added `--untrusted`.
 
     This machine's judgment, kept here and not in the host's config: a host
     that could say it was trusted would be the one deciding what it is sent.
-    So a second machine driving the same rental decides for itself, with
-    `host add --untrusted`."""
+    So a second machine driving the same rental decides for itself."""
     bootstrapped_at: str | None = None
     """When *this* machine last bootstrapped the host. Another machine's
     bootstrap is invisible here, which is why nothing decides on it: it is a
@@ -273,9 +279,9 @@ class HostEntry(TolerantModel):
     @classmethod
     def _untrusted_unless_said(cls, data: Any) -> Any:
         """An entry with no `trusted` -- written before there was one -- is
-        trusted as a new one of its kind would be: a rental not."""
+        trusted as a new one of its kind would be."""
         if isinstance(data, dict) and data.get("trusted") is None:
-            return {**data, "trusted": data.get("rental") is None}
+            return {**data, "trusted": trusted_by_default(data.get("rental"))}
         return data
 
     # -- the address ---------------------------------------------------------
