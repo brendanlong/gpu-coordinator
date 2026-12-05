@@ -62,6 +62,8 @@ def gpu_host(control_env: Path, tmp_path: Path) -> Iterator[Path]:
                 str(home),
                 "--cache-dir",
                 SHARED_UV_CACHE,
+                "--health-args",
+                HEALTH_ARGS,
             ]
         )
         == 0

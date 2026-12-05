@@ -8,9 +8,11 @@ about (a host whose network or driver is dead) hangs rather than errors.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import shutil
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -43,9 +45,11 @@ DEFAULT_DOWNLOAD_BYTES = 20 * 1024 * 1024
 DEFAULT_MIN_MBPS = 1.0
 DEFAULT_MIN_FREE_GB = 5.0
 DEFAULT_DOWNLOAD_TIMEOUT_S = 30.0
-"""Per URL, and the whole read, not each socket operation: three of these
-must fit well inside bootstrap's one timeout for the whole health run, and a
-trickle that never stalls would otherwise read forever."""
+"""Per URL, from connect to last byte. urllib's own timeout is per socket
+operation and per resolved address, and a host that drops packets to a name
+with a dozen addresses would spend minutes connecting; three of these must
+fit well inside bootstrap's one timeout for the whole health run, so a slow
+URL is judged by what it delivered by the deadline."""
 
 Downloader = Callable[[str, int, float], int]
 """(url, max_bytes, timeout) -> bytes actually read. Injectable for tests."""
@@ -269,21 +273,36 @@ def check_size(name: str, path: Path, budget_s: float = SIZE_BUDGET_S) -> Check:
 
 
 def http_download(url: str, max_bytes: int, timeout: float) -> int:
+    """Bytes read by `timeout` seconds after the call. Runs the GET on a daemon
+    thread so connecting and every read share one deadline. A thread still
+    connecting at the deadline is abandoned and dies with the process."""
     deadline = time.monotonic() + timeout
-    request = urllib.request.Request(
-        url,
-        headers={
-            "Range": f"bytes=0-{max_bytes - 1}",
-            "User-Agent": USER_AGENT,
-        },
-    )
     read = 0
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        while read < max_bytes and time.monotonic() < deadline:
-            chunk = response.read(1 << 20)
-            if not chunk:
-                break
-            read += len(chunk)
+    error: list[BaseException] = []
+
+    def fetch() -> None:
+        nonlocal read
+        request = urllib.request.Request(
+            url,
+            headers={"Range": f"bytes=0-{max_bytes - 1}", "User-Agent": USER_AGENT},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                while read < max_bytes and time.monotonic() < deadline:
+                    chunk = response.read1(1 << 16)
+                    if not chunk:
+                        break
+                    read += len(chunk)
+        except BaseException as exc:
+            error.append(exc)
+
+    worker = threading.Thread(target=fetch, daemon=True)
+    worker.start()
+    worker.join(max(deadline - time.monotonic(), 0))
+    if error:
+        raise error[0]
+    if worker.is_alive() and read == 0:
+        raise TimeoutError(f"no bytes within {timeout:g}s")
     return read
 
 
@@ -309,7 +328,7 @@ def check_download(
     start = time.monotonic()
     try:
         read = downloader(url, max_bytes, timeout)
-    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as exc:
         return Check(name, False, f"GET {url} failed: {exc}", None)
     elapsed = max(time.monotonic() - start, 1e-6)
     mbps = (read / 1e6) / elapsed

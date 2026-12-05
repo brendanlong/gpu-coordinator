@@ -31,7 +31,7 @@ queue.
 
 One string, `gpuc/_version.py:user_agent()`, on every outbound request from
 either half: the provider APIs, a pod's self-terminate, the health check's
-download, bootstrap's `curl`, every control-side boto3 client, and
+downloads, bootstrap's `curl`, every control-side boto3 client, and
 `HF_HUB_USER_AGENT_ORIGIN` in each job's environment. `gpuc._version` must
 stay stdlib-only and bootstrap must ship it. The `aws` CLI on a host cannot
 have its User-Agent overridden.

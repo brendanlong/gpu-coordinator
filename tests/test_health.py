@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import time
 import urllib.error
 from pathlib import Path
@@ -118,6 +119,17 @@ def test_a_download_error_fails_the_host() -> None:
     check = health.check_download("http://x", downloader=failing_downloader)
     assert not check.ok
     assert "name resolution failed" in check.detail
+
+
+def test_a_server_that_never_answers_fails_within_the_timeout() -> None:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}/"
+        start = time.monotonic()
+        check = health.check_download(url, timeout=0.5)
+    assert not check.ok
+    assert time.monotonic() - start < 5
 
 
 def test_one_unreachable_url_fails_the_report(gpuc_home: Path) -> None:

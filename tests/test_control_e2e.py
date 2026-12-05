@@ -13,6 +13,7 @@ import contextlib
 import fcntl
 import json
 import os
+import shlex
 import subprocess
 import time
 from collections.abc import Iterator
@@ -33,7 +34,10 @@ from tests.conftest import (
     wait_until,
 )
 
-HEALTH_ARGS = "--min-mbps 0.05 --min-free-gb 1"
+HEALTH_ARGS = shlex.join(
+    ["--min-mbps", "0.05", "--min-free-gb", "1", "--download-url", Path(__file__).as_uri()]
+)
+"""Downloads this file rather than the internet, so the suite runs offline."""
 
 
 def state_of(home: Path, job_id: str) -> dict[str, object]:
@@ -131,6 +135,8 @@ def bootstrapped_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path
                     str(home),
                     "--cache-dir",
                     SHARED_UV_CACHE,
+                    "--health-args",
+                    HEALTH_ARGS,
                 ]
             )
             == 0
