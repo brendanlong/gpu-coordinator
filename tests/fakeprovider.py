@@ -97,7 +97,6 @@ class FakeProvider(Provider):
         self.list_error: ProviderError | None = None
         self.created: list[dict[str, Any]] = []
         self.terminated: list[str] = []
-        self.registered_keys: list[str] = []
 
     # -- Provider ---------------------------------------------------------
     def offers(self, constraints: Constraints) -> list[Offer]:
@@ -125,6 +124,7 @@ class FakeProvider(Provider):
         *,
         image: str,
         constraints: Constraints,
+        public_key: str,
     ) -> Pod:
         if not name.startswith(self.prefix):
             raise ProviderError(f"pod name {name!r} must start with {self.prefix!r}")
@@ -137,6 +137,7 @@ class FakeProvider(Provider):
                 "disk_gb": constraints.disk_gb,
                 "cuda_min": constraints.cuda_min,
                 "gpu_count": constraints.gpu_count,
+                "public_key": public_key,
             }
         )
         if script.create_error:
@@ -197,12 +198,6 @@ class FakeProvider(Provider):
         for pod_id in self._hidden:
             self._hidden[pod_id] -= 1
         return visible + list(self.foreign)
-
-    def ensure_ssh_key(self, public_key: str) -> bool:
-        if public_key in self.registered_keys:
-            return False
-        self.registered_keys.append(public_key)
-        return True
 
     # -- test helpers -----------------------------------------------------
     def adopt(self, pod: Pod, script: PodScript | None = None) -> Pod:

@@ -72,7 +72,9 @@ gpuc host rent --provider runpod --gpu A40 --max-price 0.60
 gpuc submit job.yaml --host <the name it printed>
 ```
 
-Your `ssh_key`'s public half is added to the provider account the first time.
+Your `ssh_key`'s public half is added to the RunPod account the first time,
+and to each Vast instance as it is rented. A Vast team's API key (made in the
+team's context) rents on the team's credit.
 Vast.ai is cheaper and its machines vary more. Choosing GPUs, the floors that
 keep slow Vast machines out, renting more than one and ending a pod early are
 in [usage.md](usage.md#rentals).

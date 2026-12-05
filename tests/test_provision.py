@@ -144,7 +144,7 @@ def test_happy_path_registers_a_bootstrapped_host(
     assert load_registry().hosts[entry.name].pod_id == entry.pod_id
     assert load_registry().hosts[entry.name].trusted is False
     assert provider.terminated == []
-    assert provider.registered_keys == [ssh_key.read_text()]
+    assert [c["public_key"] for c in provider.created] == [ssh_key.read_text()]
     assert all(line.startswith("[") and "+" in line for line in reports)
     assert any("ssh.direct" in line for line in reports)
     assert any("ceiling" in line and "whole attempt" in line for line in reports)

@@ -1,4 +1,4 @@
-"""Vast.ai, through its REST API (`https://console.vast.ai/api/v0`).
+"""Vast.ai, through its REST API (`https://console.vast.ai/api`).
 
 Vast is a marketplace: an offer is one machine, not a GPU type, so the search
 does the filtering (`Constraints.minimums` included) and every offer carries
@@ -31,7 +31,9 @@ from .base import (
     offer_satisfies,
 )
 
-BASE_URL = "https://console.vast.ai/api/v0"
+BASE_URL = "https://console.vast.ai/api"
+LIST_PAGE_SIZE = 25
+"""The most `GET /v1/instances/` answers per page."""
 IMAGE = "vastai/base-image:@vastai-automatic-tag"
 """Vast's own base image; the automatic tag picks a CUDA build the machine's
 driver runs. gpuc's bootstrap brings uv and a Python, and each job its own
@@ -111,7 +113,7 @@ class VastProvider(Provider):
         as it spells them (`RTX 4090`, never `rtx4090`), then keep the offers
         `offer_satisfies` takes: the same rule a registered rental is
         matched by, so the two never disagree."""
-        payload = self._json("POST", "/bundles/", search_query(constraints))
+        payload = self._json("POST", "/v0/bundles/", search_query(constraints))
         found = [offer_from_api(row) for row in (payload or {}).get("offers") or []]
         kept = [offer for offer in found if offer_satisfies(offer, constraints)]
         if constraints.gpu_names and not kept:
@@ -131,9 +133,13 @@ class VastProvider(Provider):
         *,
         image: str,
         constraints: Constraints,
+        public_key: str,
     ) -> Pod:
-        """Rent the machine behind `offer`. The CUDA floor and the GPU count
-        were the search's: a Vast offer is already one machine with them."""
+        """Rent the machine behind `offer`, then attach `public_key` to it.
+        The key goes on the instance, not the account, because a team account
+        cannot hold ssh keys (`team_ssh_keys_not_supported`) and a team's key
+        is how its credit is spent. The CUDA floor and the GPU count were the
+        search's: a Vast offer is already one machine with them."""
         if not name.startswith(self.prefix):
             raise ProviderError(f"instance label {name!r} must start with {self.prefix!r}")
         body = {
@@ -144,7 +150,7 @@ class VastProvider(Provider):
             "cancel_unavail": True,
         }
         try:
-            created = self._json("PUT", f"/asks/{offer.offer_id}/", body)
+            created = self._json("PUT", f"/v0/asks/{offer.offer_id}/", body)
         except HttpError as error:
             # An offer someone else rented first is a 404 or a 410, and the
             # ordinary outcome on a marketplace: nothing was created.
@@ -154,6 +160,7 @@ class VastProvider(Provider):
         contract = (created or {}).get("new_contract")
         if not contract:
             raise ProviderError(f"PUT /asks/{offer.offer_id}/: unexpected answer: {created!r}")
+        self._json("POST", f"/v0/instances/{contract}/ssh/", {"ssh_key": public_key.strip()})
         return Pod(
             id=str(contract),
             name=name,
@@ -167,7 +174,7 @@ class VastProvider(Provider):
         """None only when Vast answers that the account has no such
         instance (`instances: null`); every error raises, since a rental
         read as gone over one is forgotten while it bills."""
-        payload = self._json("GET", f"/instances/{pod_id}/")
+        payload = self._json("GET", f"/v0/instances/{pod_id}/")
         if not isinstance(payload, dict) or "instances" not in payload:
             raise ProviderError(f"GET /instances/{pod_id}/: unexpected answer: {payload!r}")
         instance = payload["instances"]
@@ -181,7 +188,7 @@ class VastProvider(Provider):
         """The container log, which Vast writes to a URL it hands back and
         fills a moment later."""
         answer = self._json(
-            "PUT", f"/instances/request_logs/{pod_id}/", {"tail": str(LOG_TAIL_LINES)}
+            "PUT", f"/v0/instances/request_logs/{pod_id}/", {"tail": str(LOG_TAIL_LINES)}
         )
         url = (answer or {}).get("result_url")
         if not url:
@@ -202,31 +209,24 @@ class VastProvider(Provider):
     def terminate(self, pod_id: str) -> None:
         """Destroy, not stop: a stopped instance goes on billing for its disk."""
         try:
-            self._json("DELETE", f"/instances/{pod_id}/")
+            self._json("DELETE", f"/v0/instances/{pod_id}/")
         except HttpError as error:
             if error.status != 404:
                 raise
 
     def list(self) -> list[Pod]:
-        payload = self._json("GET", "/instances/")
-        return [pod_from_api(row) for row in (payload or {}).get("instances") or []]
-
-    def ensure_ssh_key(self, public_key: str) -> bool:
-        """The account's keys go into every instance it creates."""
-        entry = public_key.strip()
-        blob = entry.split()[1]
-        registered = self._json("GET", "/ssh/") or []
-        keys = registered if isinstance(registered, list) else registered.get("keys") or []
-        for key in keys:
-            if key.get("deleted_at"):
-                continue
-            # `public_key` is what the API answered when this was written;
-            # its documentation says `key`.
-            parts = str(key.get("public_key") or key.get("key") or "").split()
-            if len(parts) > 1 and parts[1] == blob:
-                return False
-        self._json("POST", "/ssh/", {"ssh_key": entry})
-        return True
+        """`/v0/instances/` answers 410 since 2026-12; v1 pages by token."""
+        pods: list[Pod] = []
+        token: str | None = None
+        while True:
+            query = {"limit": str(LIST_PAGE_SIZE)}
+            if token:
+                query["after_token"] = token
+            payload = self._json("GET", "/v1/instances/?" + urllib.parse.urlencode(query)) or {}
+            pods.extend(pod_from_api(row) for row in payload.get("instances") or [])
+            token = payload.get("next_token")
+            if not token:
+                return pods
 
 
 def search_query(constraints: Constraints) -> dict[str, Any]:

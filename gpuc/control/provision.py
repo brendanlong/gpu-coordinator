@@ -226,8 +226,8 @@ def provision(
     progress = _Progress(report, deps.now)
 
     key = public_key_path(settings)
-    added = provider.ensure_ssh_key(key.read_text())
-    progress(f"ssh key {key}: {'registered now' if added else 'already registered'} on the account")
+    public_key = key.read_text()
+    progress(f"ssh key {key}")
 
     offers = provider.offers(constraints)
     if not offers:
@@ -254,6 +254,7 @@ def provision(
                 constraints,
                 settings,
                 provider=provider,
+                public_key=public_key,
                 name_hint=name_hint,
                 idle_minutes=idle_minutes,
                 image=image or provider.default_image,
@@ -307,6 +308,7 @@ def _try_offer(
     settings: Settings,
     *,
     provider: Provider,
+    public_key: str,
     name_hint: str,
     idle_minutes: float,
     image: str,
@@ -330,6 +332,7 @@ def _try_offer(
             name,
             image=image,
             constraints=constraints,
+            public_key=public_key,
         )
     except CreateRefused:
         raise
