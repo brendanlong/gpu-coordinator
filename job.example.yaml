@@ -9,6 +9,8 @@
 name: lego-s4                                   # a label, not an identifier
 command: uv run --no-sync python -m experiments.lego.train --k-max 6   # more than a line: `bash run.sh`
 setup: uv sync --frozen                         # optional; runs first, phase=setup
+# python: .venv/bin/python                     # only if this is not a uv project: how the GPU
+                                                # check before `main` runs Python in the job's env
 gpus: 1                                         # 0..N of the host's owned GPUs
 
 # Also let this job onto the host's shared cards (ones gpuc borrows while

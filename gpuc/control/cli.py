@@ -77,7 +77,11 @@ from gpuc.control.config import (
     update_cache,
 )
 from gpuc.control.exits import (
+    EXIT_ERROR,
     EXIT_INTERRUPTED,
+    EXIT_LOCAL_STATE,
+    EXIT_NOT_FOUND,
+    EXIT_OK,
     EXIT_USAGE,
 )
 from gpuc.control.fetch import fetch_jobs, fetch_line
@@ -109,6 +113,7 @@ from gpuc.control.transport import (
 )
 from gpuc.host import settable as settable_mod
 from gpuc.host.cleanup import DEFAULT_RETENTION_DAYS
+from gpuc.host.procs import KILL_GRACE_S
 
 __all__ = [
     "CliError",
@@ -121,15 +126,16 @@ __all__ = [
 NO_HOSTS = "no hosts registered. Add one: gpuc host add local"
 
 GPUS_HELP = (
-    "GPU UUIDs or nvidia-smi indices this host may use, comma-separated "
+    "nvidia-smi indices or GPU UUIDs, comma-separated "
     "(`--gpus 2,3` or `--gpus GPU-8064...,3`), or `all` for every card that is not "
-    "shared, including ones added later. It is a ceiling: only the listed cards "
+    "shared, including ones added later. `gpuc host probe NAME --all-gpus` lists a "
+    "host's cards. It is a ceiling: only the listed cards "
     "nvidia-smi reports are used, resolved to UUIDs on the host at every dispatch "
     "pass, so jobs are always pinned by UUID"
 )
 
 SHARED_GPUS_HELP = (
-    "cards on this box that gpuc may borrow but does not own, spelled like "
+    "cards on this host that gpuc may borrow but does not own, spelled like "
     "--gpus and never overlapping it. Only a job with `use_shared: true` is "
     "dispatched to one, only once the owned cards are full, and only while "
     "nvidia-smi says the card holds no memory and is doing no work"
@@ -1065,19 +1071,77 @@ def cmd_skill(args: argparse.Namespace) -> Answer:
     return Answer({}, f"wrote {install_skill(Path(args.install), force=args.force)}")
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="gpuc", description="GPU job coordinator")
-    sub = parser.add_subparsers(dest="command", required=True)
+EPILOG = f"""\
+a first run:
+  gpuc host add local                  register this machine and its GPUs
+  gpuc submit job.yaml --host local    queue the current directory as a job
+  gpuc status                          every host: cards, queue, running and recent jobs
+  gpuc logs JOB_ID -f                  follow the job's log until it ends
 
-    host = sub.add_parser("host", help="manage hosts").add_subparsers(
-        dest="host_command", required=True
+`gpuc COMMAND --help` lists every flag. `gpuc skill` prints the guide for AI
+agents. Every command that reports something takes --json.
+
+exit codes:
+  {EXIT_OK}    everything worked; for `wait` and `logs -f`, the jobs succeeded
+  {EXIT_ERROR}    something failed, and the output says what
+  {EXIT_USAGE}    bad usage
+  {EXIT_LOCAL_STATE}    this machine's own gpuc state is unreadable, so the answer is unknown
+  {EXIT_NOT_FOUND}    no such job or host
+  {EXIT_INTERRUPTED}  interrupted
+"""
+
+Commands = Any
+"""What `add_subparsers` returns; argparse does not export the type."""
+
+
+def add_command(
+    commands: Commands, name: str, *, help: str, description: str | None = None
+) -> argparse.ArgumentParser:
+    """A subcommand whose own `--help` says what it does.
+
+    argparse prints `help` only in the parent's list of commands, so a command
+    given nothing else opens its own `--help` with a usage line and its flags.
+    """
+    summary = help[0].upper() + help[1:] + "."
+    return commands.add_parser(
+        name, help=help, description=f"{summary} {description}" if description else summary
     )
-    add = host.add_parser(
+
+
+def add_command_group(parser: argparse.ArgumentParser, dest: str) -> Commands:
+    return parser.add_subparsers(dest=dest, required=True, title="commands", metavar="COMMAND")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="gpuc",
+        description="Queue GPU jobs on this machine, on machines you reach over ssh,\n"
+        "and on pods rented from RunPod or Vast.ai.",
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sub = add_command_group(parser, "command")
+
+    host = add_command_group(
+        add_command(sub, "host", help="add, rent, configure and remove the hosts jobs run on"),
+        "host_command",
+    )
+
+    add = add_command(
+        host,
         "add",
-        help="register a host: read the config it already has, or give it its first",
+        help="register a host and set it up: this machine, one reached over ssh, or a pod "
+        "already rented",
+        description="With neither --ssh nor --pod the host is this machine. The host is then "
+        "bootstrapped: uv, a Python and gpuc are installed under your home directory there, "
+        "and its driver, disk and download speed are checked. A host another of your "
+        "machines already set up is adopted as it is: its config and queue are read, not "
+        "replaced, so give the same --persistent-root or --gpuc-home that machine used. "
+        "`gpuc host rent` rents a new pod; this command's --pod is for one that already "
+        "exists.",
     )
-    add.add_argument("name")
-    add.add_argument("--ssh", help="user@host; omit for this machine")
+    add.add_argument("name", help="what to call the host in every other command")
+    add.add_argument("--ssh", metavar="USER@HOST", help="where to reach it; omit for this machine")
     add.add_argument("--port", type=int, default=22, help="ssh port (default 22)")
     add.add_argument(
         "--pod",
@@ -1088,14 +1152,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add.add_argument(
         "--gpus",
-        help=f"a host with no config of its own owns `all` unless this narrows it ('' for "
-        f"none); on a host that has one this reassigns its cards, and a list that overlaps "
-        f"the host's is refused. {GPUS_HELP}",
+        metavar="CARDS",
+        help=f"the cards this host may use: {GPUS_HELP}. A host with no config of its own "
+        f"owns `all` unless this narrows it ('' for none); on a host that has one this "
+        f"reassigns its cards, and a list that overlaps the host's is refused",
     )
-    add.add_argument("--shared-gpus", help=SHARED_GPUS_HELP)
-    add.add_argument("--gpuc-home", help="override ~/.gpuc on the host")
+    add.add_argument("--shared-gpus", metavar="CARDS", help=SHARED_GPUS_HELP)
+    add.add_argument("--gpuc-home", metavar="PATH", help="override ~/.gpuc on the host")
     add.add_argument(
         "--persistent-root",
+        metavar="PATH",
         help="a directory on a volume that survives restarts; gpuc home "
         "(queue, specs, state, logs, workdirs) moves to PATH/gpuc",
     )
@@ -1107,10 +1173,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add.add_argument(
         "--cache-dir",
+        metavar="PATH",
         help="uv cache for this host (UV_CACHE_DIR); bootstrap picks one on the workdirs' "
         "filesystem when they differ",
     )
-    add.add_argument("--scratch-dir", help=SCRATCH_DIR_HELP)
+    add.add_argument("--scratch-dir", metavar="PATH", help=SCRATCH_DIR_HELP)
     trust = add.add_mutually_exclusive_group()
     trust.add_argument(
         "--trusted",
@@ -1129,9 +1196,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="send its jobs AWS keys that last 36h and can only use where the job uploads, "
         "never your own (what `host rent` does unless --trusted)",
     )
-    add.add_argument("--s3-prefix", help="s3://bucket/prefix for log and state mirroring")
+    add.add_argument(
+        "--s3-prefix",
+        metavar="S3_URI",
+        help="s3://bucket/prefix the host mirrors its jobs' logs and state to; by default, "
+        "a place under `s3_bucket` when the config file sets one",
+    )
     add.add_argument(
         "--retention-days",
+        metavar="DAYS",
         help="auto-purge job dirs older than this, once the host has confirmed their log "
         "and state are mirrored; omit to keep everything forever",
     )
@@ -1161,9 +1234,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="only register the host; without it, a host with no gpuc on it, or another "
         "build than this machine's, is bootstrapped next",
     )
-    add.add_argument(
-        "--health-args", default="", help="extra flags for `gpuc.host health`, e.g. --min-mbps 0.1"
-    )
+    add.add_argument("--health-args", default="", metavar="FLAGS", help=HEALTH_ARGS_HELP)
     add_json_flag(
         add,
         "the host as `host list --json` reports it, plus what this wrote to it and, under "
@@ -1172,21 +1243,104 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add.set_defaults(func=cmd_host_add)
 
-    edit = host.add_parser(
-        "set", help="change a host's address here, or its own config on the host"
+    rent = add_command(
+        host,
+        "rent",
+        help="rent the cheapest pod that matches and register it as a host (costs money until "
+        "it idles out); refused while a matching rental is free, unless --force",
+        description="Needs RUNPOD_API_KEY or VAST_API_KEY in the environment. Prints the "
+        "name the pod is registered under: `gpuc submit JOB_FILE --host NAME` queues work on "
+        "it. The pod terminates itself once its queue has been empty for --idle-min minutes, "
+        "so submit right away; `gpuc host terminate NAME` ends it sooner. `gpuc host quote` "
+        "with the same flags shows the price first.",
+    )
+    add_rent_flags(rent)
+    add_json_flag(
+        rent, "the host as `host list --json` reports it, and the matching rentals it found"
+    )
+    rent.set_defaults(func=cmd_host_rent)
+
+    quote = add_command(
+        host,
+        "quote",
+        help="price a rental: the offers `host rent` with the same flags would try, cheapest "
+        "first, and whether it would refuse",
+        description="Rents nothing. Takes every flag `host rent` does, so the same command "
+        "line works for both; the ones that only shape the pod are ignored.",
+    )
+    add_rent_flags(quote)
+    quote.add_argument(
+        "--limit",
+        type=_at_least_one,
+        default=DEFAULT_QUOTE_LIMIT,
+        metavar="N",
+        help=f"how many offers to list (default {DEFAULT_QUOTE_LIMIT})",
+    )
+    add_json_flag(
+        quote,
+        "the offers, how many matched, the matching rentals, and whether `host rent` would refuse",
+    )
+    quote.set_defaults(func=cmd_host_quote)
+
+    host_list = add_command(
+        host,
+        "list",
+        help="list registered hosts: kind, address, cards and gpuc build",
+        description="Read from this machine's record of what each host last said, with its "
+        "age; no host is contacted. `gpuc status` asks them, and says which cards are free.",
+    )
+    add_json_flag(host_list)
+    host_list.set_defaults(func=cmd_host_list)
+
+    probe = add_command(
+        host,
+        "probe",
+        help="ask a host what it has: GPUs, driver, disk, uv and Python",
+        description="Changes nothing on the host and works before it is bootstrapped, so it "
+        "is where the indices and UUIDs for --gpus come from, and the first thing to run "
+        "when a host cannot be reached.",
+    )
+    probe.add_argument("name")
+    probe.add_argument(
+        "--all-gpus",
+        action="store_true",
+        help="list every GPU in the machine, not just the ones assigned to this host "
+        "(text output; --json always carries them all)",
+    )
+    add_json_flag(probe)
+    probe.set_defaults(func=cmd_host_probe)
+
+    edit = add_command(
+        host,
+        "set",
+        help="change a host's own config, or where its gpuc home is",
+        description="Each flag given replaces that setting, and the rest are left alone. "
+        "Everything but --persistent-root and --gpuc-home is written to the host itself, so "
+        "every machine that drives it sees the change.",
     )
     edit.add_argument("name")
     edit.add_argument(
         "--gpus",
-        help=f"replace what this host owns, on the host itself; pass '' for none, `all` for "
-        f"every card. {GPUS_HELP}",
+        metavar="CARDS",
+        help=f"replace the cards this host owns ('' for none): {GPUS_HELP}",
     )
     edit.add_argument(
         "--shared-gpus",
-        help=f"replace what this host may borrow; pass '' for none. {SHARED_GPUS_HELP}",
+        metavar="CARDS",
+        help=f"replace the cards this host may borrow ('' for none): {SHARED_GPUS_HELP}",
     )
-    edit.add_argument("--persistent-root", help="pass '' to go back to $HOME")
-    edit.add_argument("--gpuc-home", help="pass '' for the default under the root or $HOME")
+    edit.add_argument(
+        "--persistent-root",
+        metavar="PATH",
+        help="where this machine looks for the host's gpuc home: PATH/gpuc on a volume that "
+        "survives restarts; pass '' to go back to $HOME",
+    )
+    edit.add_argument(
+        "--gpuc-home",
+        metavar="PATH",
+        help="where this machine looks for the host's gpuc home; pass '' for the default "
+        "under the root or $HOME",
+    )
     edit.add_argument(
         "--env",
         action="append",
@@ -1194,32 +1348,54 @@ def build_parser() -> argparse.ArgumentParser:
         help="replace this host's job environment; repeatable, '' for none",
     )
     edit.add_argument(
-        "--cache-dir", help="pin UV_CACHE_DIR in the host's env; pass '' to let bootstrap decide"
+        "--cache-dir",
+        metavar="PATH",
+        help="pin UV_CACHE_DIR in the host's env; pass '' to let bootstrap decide",
     )
     edit.add_argument(
         "--scratch-dir",
+        metavar="PATH",
         help=f"{SCRATCH_DIR_HELP}; pass '' to put workdirs back in each job dir. Change it "
         f"only while nothing is queued or running",
     )
-    edit.add_argument("--s3-prefix", help="pass '' to stop mirroring")
     edit.add_argument(
-        "--retention-days", help="auto-purge horizon in days; pass '' to keep everything"
+        "--s3-prefix",
+        metavar="S3_URI",
+        help="s3://bucket/prefix the host mirrors its jobs' logs and state to; pass '' to "
+        "stop mirroring",
+    )
+    edit.add_argument(
+        "--retention-days",
+        metavar="DAYS",
+        help="auto-purge job dirs this many days after they finish, once their log and "
+        "state are confirmed mirrored; pass '' to keep everything",
     )
     edit.add_argument(
         "--workdir-days",
         metavar="DAYS",
-        help="workdir sweep horizon in days; pass '' to keep workdirs until `gpuc clean`",
+        help="reclaim a finished job's workdir (checkout and venv, never its log or state) "
+        "this many days after it ended; pass '' to keep workdirs until `gpuc clean`",
     )
     edit.add_argument(
         "--idle-min",
         type=float,
         metavar="MINUTES",
-        help="idle minutes before a rental terminates itself",
+        help="how long a rental may sit with an empty queue before it terminates itself; 0 "
+        "ends it as soon as its queue is empty and its uploads are done",
     )
     add_json_flag(edit, "the host as `host list --json` reports it, plus what this changed")
     edit.set_defaults(func=cmd_host_set)
 
-    bootstrap = host.add_parser("bootstrap", help="install uv, the package and the dispatcher")
+    bootstrap = add_command(
+        host,
+        "bootstrap",
+        help="install or upgrade gpuc on a host, check its health, and restart its dispatcher",
+        description="Safe to run again at any time, and the fix for most things that look "
+        "wrong with a host: `dispatcher DOWN` in `gpuc status`, a warning that it runs "
+        "another build, a host whose home directory was wiped. Running jobs are not "
+        "disturbed. Installs uv, a Python and this machine's build of gpuc under your home "
+        "directory there, and checks the driver, free disk and download speed.",
+    )
     bootstrap.add_argument("name", nargs="?", help="the host to bootstrap; omit it with --all")
     bootstrap.add_argument(
         "--all",
@@ -1227,9 +1403,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="bootstrap every registered host instead of one, in the order `host list` shows "
         "them; a host that fails does not stop the rest, and the command exits 1 if any did",
     )
-    bootstrap.add_argument(
-        "--health-args", default="", help="extra flags for `gpuc.host health`, e.g. --min-mbps 0.1"
-    )
+    bootstrap.add_argument("--health-args", default="", metavar="FLAGS", help=HEALTH_ARGS_HELP)
     add_json_flag(
         bootstrap,
         "what the bootstrap left on the host; with --all, one entry per registered host "
@@ -1238,19 +1412,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     bootstrap.set_defaults(func=cmd_host_bootstrap)
 
-    probe = host.add_parser("probe", help="report what a host has, before bootstrap")
-    probe.add_argument("name")
-    probe.add_argument(
-        "--all-gpus",
-        action="store_true",
-        help="list every GPU in the box, not just the ones assigned to this host "
-        "(text output; --json always carries them all)",
-    )
-    add_json_flag(probe)
-    probe.set_defaults(func=cmd_host_probe)
-
-    host_clean = host.add_parser(
-        "clean", help="prune the host's caches, or remove paths from its data directory"
+    host_clean = add_command(
+        host,
+        "clean",
+        help="prune the host's caches, or remove paths from its data directory",
+        description="Finished jobs' workdirs are `gpuc clean --host NAME` instead.",
     )
     host_clean.add_argument("name")
     host_clean.add_argument(
@@ -1272,47 +1438,24 @@ def build_parser() -> argparse.ArgumentParser:
     add_json_flag(host_clean, "one object per part asked for: uv_cache, hf_cache, data")
     host_clean.set_defaults(func=cmd_host_clean)
 
-    host_list = host.add_parser("list", help="list registered hosts")
-    add_json_flag(host_list)
-    host_list.set_defaults(func=cmd_host_list)
-    remove = host.add_parser("remove", help="forget a host")
+    remove = add_command(
+        host,
+        "remove",
+        help="forget a host on this machine",
+        description="Nothing on the host changes: its queue and jobs carry on, and a rental "
+        "keeps billing until it idles out. `gpuc host terminate` ends a rental.",
+    )
     remove.add_argument("name")
     add_json_flag(remove, "what was forgotten: the entry's name, kind and pod id")
     remove.set_defaults(func=cmd_host_remove)
 
-    rent = host.add_parser(
-        "rent",
-        help="rent the cheapest pod that matches and register it as a host (costs money until "
-        "it idles out); refused while a matching rental is free, unless --force",
-    )
-    add_rent_flags(rent)
-    add_json_flag(
-        rent, "the host as `host list --json` reports it, and the matching rentals it found"
-    )
-    rent.set_defaults(func=cmd_host_rent)
-
-    quote = host.add_parser(
-        "quote",
-        help="list the offers `host rent` with the same flags would try, cheapest first, and "
-        "whether it would refuse; rents nothing, and ignores the flags that only shape the pod",
-    )
-    add_rent_flags(quote)
-    quote.add_argument(
-        "--limit",
-        type=_at_least_one,
-        default=DEFAULT_QUOTE_LIMIT,
-        metavar="N",
-        help=f"how many offers to list (default {DEFAULT_QUOTE_LIMIT})",
-    )
-    add_json_flag(
-        quote,
-        "the offers, how many matched, the matching rentals, and whether `host rent` would refuse",
-    )
-    quote.set_defaults(func=cmd_host_quote)
-
-    terminate = host.add_parser(
+    terminate = add_command(
+        host,
         "terminate",
         help="end a rented pod now and forget it here (the pod stops billing)",
+        description="Without --force the host is asked first, and this refuses unless it "
+        "says it is idle: nothing running or queued, and no outputs still uploading. "
+        "`gpuc host set NAME --idle-min 0` lets a busy pod finish and then end itself.",
     )
     terminate.add_argument(
         "name",
@@ -1322,15 +1465,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--force",
         action="store_true",
         help="terminate without asking the host whether it is idle: kills whatever is "
-        "running and loses anything not yet uploaded",
+        "running and loses anything not yet uploaded. The way to end a pod whose host no "
+        "longer answers",
     )
     add_json_flag(
         terminate, "what was ended, what it was running, and whether the pod is confirmed gone"
     )
     terminate.set_defaults(func=cmd_host_terminate)
 
-    submit = sub.add_parser("submit", help="submit a job file to a host")
-    submit.add_argument("job_file")
+    submit = add_command(
+        sub,
+        "submit",
+        help="queue a job on a host: a job file, plus the directory you run this from",
+        description="The job's code is the current directory: every file git tracks plus "
+        "untracked ones that are not ignored, uncommitted changes included. The value of "
+        "each name under `secrets:` is read from this shell's environment. Prints the job "
+        "id, which every other command takes, and where the job sits in the queue.",
+    )
+    submit.add_argument(
+        "job_file", help="the job spec, YAML or JSON: `command`, `gpus`, `outputs`, ..."
+    )
     submit.add_argument(
         "--host",
         required=True,
@@ -1351,9 +1505,10 @@ def build_parser() -> argparse.ArgumentParser:
     add_json_flag(submit)
     submit.set_defaults(func=cmd_submit)
 
-    status = sub.add_parser(
+    status = add_command(
+        sub,
         "status",
-        help="per-host queue, running and recent jobs; or exactly the jobs named",
+        help="every host's cards, queue, running and recent jobs; or exactly the jobs named",
         description="With no job ids, every host's cards, queue, running jobs and recent "
         "finished ones. With job ids, those jobs and nothing else, whatever state they are "
         "in, one line each; an id no host has is exit 4, after the rest are reported.",
@@ -1365,7 +1520,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="only this host; omit for every registered host. With job ids: which host "
         "they are on, if they cannot be found",
     )
-    status.add_argument("--all", action="store_true", help="also list jobs only the index knows")
+    status.add_argument(
+        "--all",
+        action="store_true",
+        help="also list jobs that are in the S3 index and on no host that answered: what a "
+        "host that lost its state was holding",
+    )
     status.add_argument(
         "--recent",
         type=int,
@@ -1384,24 +1544,210 @@ def build_parser() -> argparse.ArgumentParser:
     )
     status.set_defaults(func=cmd_status)
 
-    skill = sub.add_parser("skill", help="print the agent guide, or install it into a project")
-    skill.add_argument(
-        "--install",
-        nargs="?",
-        const=".",
+    logs = add_command(
+        sub,
+        "logs",
+        help="print the end of a job's log, or follow it until the job ends",
+        description="Read from the job's host, or from the S3 mirror once the host is gone. "
+        "With -f this is also a wait: the log streams until the host says the "
+        "job has ended, the outcome is the last line, and gpuc exits 0 only if the job "
+        "succeeded.",
+    )
+    logs.add_argument("job_id")
+    logs.add_argument(
+        "-f",
+        "--follow",
+        action="store_true",
+        help="stream the log until the job ends, then print its outcome and exit with it "
+        "(0 succeeded, 1 anything else)",
+    )
+    logs.add_argument(
+        "--follow-forever",
+        action="store_true",
+        help="stream the log and never stop: for watching a host's own "
+        "writing past the end of a run. Ctrl-C is the only way out",
+    )
+    logs.add_argument(
+        "-n", "--lines", type=int, default=200, metavar="N", help="lines of history (default 200)"
+    )
+    add_interval_flag(logs)
+    logs.add_argument(
+        "--host", metavar="NAME", help="which host the job is on, if it cannot be found"
+    )
+    add_json_flag(
+        logs,
+        "the log as a list of lines, with the host or S3 uri it came from; "
+        "not with -f, which has no end",
+    )
+    logs.set_defaults(func=cmd_logs)
+
+    wait = add_command(
+        sub,
+        "wait",
+        help="block until jobs end; exit non-zero if any of them did not succeed",
+        description="Polls each job's host and prints one line per job as it ends. No log "
+        "output: `gpuc logs -f <job-id>` is the one-job version that streams. Exit 0 only "
+        "if every job succeeded, so `gpuc submit --json | jq -r .job_id | xargs gpuc wait` "
+        "is a script.",
+    )
+    wait.add_argument("job_ids", nargs="+", metavar="job_id")
+    add_interval_flag(wait)
+    add_jobs_host_flag(wait)
+    add_json_flag(wait, "each job's final state, as `status --json` reports one")
+    wait.set_defaults(func=cmd_wait)
+
+    fetch = add_command(
+        sub,
+        "fetch",
+        help="copy jobs' outputs from their workdirs on the host to this machine",
+        description="Each job's `outputs:` paths, less the files that were already in the "
+        "checkout, land in ./JOB_ID/. Works while the job runs and after it ends, for as "
+        "long as its workdir is still on the host.",
+    )
+    fetch.add_argument("job_ids", nargs="+", metavar="job_id")
+    add_jobs_host_flag(fetch)
+    fetch.add_argument(
+        "--path",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="fetch everything under PATH, relative to the workdir, instead of the job's "
+        "`outputs:`; repeatable, and `.` is the whole workdir",
+    )
+    fetch.add_argument(
+        "--to",
+        default=".",
         metavar="DIR",
-        help="write it to DIR/.claude/skills/gpuc/SKILL.md instead of printing (DIR defaults to .)",
+        help="where to put them: each job's files go under DIR/<job_id>/ (default: here)",
     )
-    skill.add_argument("--force", action="store_true", help="overwrite an existing installed copy")
-    skill.set_defaults(func=cmd_skill)
-
-    version = sub.add_parser(
-        "version", help="version, installed commit, and each host's package commit"
+    fetch.add_argument(
+        "--list", action="store_true", help="say what would be copied, and copy nothing"
     )
-    add_json_flag(version)
-    version.set_defaults(func=cmd_version)
+    add_json_flag(fetch)
+    fetch.set_defaults(func=cmd_fetch)
 
-    clean = sub.add_parser("clean", help="remove finished jobs' workdirs on a host")
+    ssh = add_command(
+        sub,
+        "ssh",
+        help="a shell on a host, or in a job's workdir; or one command there",
+        description="A host name lands in that host's gpuc home. A job id lands in that "
+        "job's workdir (on scratch, for a host with one), falling back to the job dir "
+        "itself when the workdir has been cleaned away (the log and state are still there).",
+    )
+    ssh.add_argument("target", help="a registered host name, or a job id")
+    ssh.add_argument("--host", help="which host a job id is on, if it is ambiguous")
+    ssh.add_argument(
+        "--print",
+        action="store_true",
+        dest="print_only",
+        help="print the equivalent command line instead of running it",
+    )
+    ssh.add_argument(
+        "command",
+        nargs=argparse.REMAINDER,
+        help="a command line to run there (after `--`), joined with spaces and interpreted "
+        "by a login bash on the host, so pipes and redirections work; gpuc exits with the "
+        "remote command's own exit code. Omit for an interactive shell",
+    )
+    ssh.set_defaults(func=cmd_ssh)
+
+    cancel = add_command(
+        sub,
+        "cancel",
+        help="cancel queued or running jobs",
+        description=f"A queued job never starts. A running one gets SIGTERM, then SIGKILL "
+        f"{KILL_GRACE_S:g}s later, along with everything it started; its outputs are uploaded "
+        f"one last time. A cancelled job is not run again: "
+        f"`gpuc preempt` is the one that stops a job and queues it again.",
+    )
+    cancel.add_argument("job_ids", nargs="+", metavar="job_id")
+    add_jobs_host_flag(cancel)
+    add_json_flag(cancel)
+    cancel.set_defaults(func=cmd_cancel)
+
+    preempt = add_command(
+        sub,
+        "preempt",
+        help="stop a running job and queue it again, to run from the start",
+        description="Frees a running job's GPUs for something more important without "
+        "losing the job: its runner stops it and syncs whatever it produced, and the host "
+        "queues it again under the same job id as its next attempt. It re-runs from the "
+        "start, in the workdir the stopped attempt left behind -- nothing is re-synced from "
+        "here -- so preempt a job that tolerates being re-run over its own leftovers. "
+        "Queue the job you want to run FIRST: this is refused unless a job already waiting for "
+        "GPUs would be dispatched ahead of the preempted job, since otherwise it would "
+        "only stop it and start it again. Use `gpuc requeue` to re-run a finished job, or "
+        "to run one on another host.",
+    )
+    preempt.add_argument("job_ids", nargs="+", metavar="job_id")
+    preempt.add_argument(
+        "--priority",
+        type=int,
+        metavar="N",
+        help="0-99; queue it again at this priority instead of its own (lower dispatches "
+        "first, so a higher number keeps it out of the way)",
+    )
+    add_jobs_host_flag(preempt)
+    add_json_flag(preempt)
+    preempt.set_defaults(func=cmd_preempt)
+
+    set_ = add_command(
+        sub,
+        "set",
+        help="change queued or running jobs' priority, estimate or max runtime",
+        description="Each job takes every change or none. A running job picks a new estimate "
+        "or limit up within a minute, without restarting; priority is for queued jobs only "
+        "(`gpuc preempt --priority` re-queues a running one). Times are minutes from the "
+        "runner's start. A finished job is refused, and so is a limit a running job has "
+        "already outlived.",
+    )
+    set_.add_argument("job_ids", nargs="+", metavar="job_id")
+    for settable in settable_mod.FIELDS:
+        set_.add_argument(
+            f"--{settable.option}",
+            type=settable.kind,
+            metavar="N",
+            help=settable.help,
+        )
+        if settable.clearable:
+            set_.add_argument(
+                f"--clear-{settable.option}",
+                action="store_true",
+                help=f"remove the job's {settable.option.replace('-', ' ')}",
+            )
+    add_jobs_host_flag(set_)
+    add_json_flag(set_)
+    set_.set_defaults(func=cmd_set)
+
+    requeue = add_command(
+        sub,
+        "requeue",
+        help="submit a finished or lost job again, as a new job with a new id",
+        description="The spec is the one mirrored to S3 when the job was submitted, so this "
+        "needs `s3_bucket` set then and now. The code is NOT the old job's: it is synced "
+        "again from the directory you run this in, and the secrets are read from this "
+        "shell. Goes to the host the job ran on unless --host names another.",
+    )
+    requeue.add_argument("job_id")
+    requeue.add_argument(
+        "--host",
+        metavar="NAME",
+        help="submit to this host instead of the one the job ran on",
+    )
+    add_no_git_flag(requeue)
+    add_bootstrap_flag(requeue)
+    add_json_flag(requeue)
+    requeue.set_defaults(func=cmd_requeue)
+
+    clean = add_command(
+        sub,
+        "clean",
+        help="free disk on a host: delete finished jobs' workdirs, or whole job dirs",
+        description="Needs one of --all-finished, --older-than, --only or --purge. A workdir "
+        "is the job's checkout and whatever it built there, usually a venv; outputs kept on "
+        "the host stay where they are, and so do the job's log and state, unless --purge. "
+        "Queued and running jobs are not touched. --dry-run lists what would go.",
+    )
     clean.add_argument("--host", required=True, metavar="NAME", help="the host to reclaim disk on")
     selection = clean.add_mutually_exclusive_group()
     selection.add_argument(
@@ -1447,198 +1793,43 @@ def build_parser() -> argparse.ArgumentParser:
     add_json_flag(clean)
     clean.set_defaults(func=cmd_clean)
 
-    logs = sub.add_parser(
-        "logs",
-        help="tail a job log from its host, or follow it until the job ends",
-        description="With -f this is also a wait: the log streams until the host says the "
-        "job has ended, the outcome is the last line, and gpuc exits 0 only if the job "
-        "succeeded.",
-    )
-    logs.add_argument("job_id")
-    logs.add_argument(
-        "-f",
-        "--follow",
-        action="store_true",
-        help="stream the log until the job ends, then print its outcome and exit with it "
-        "(0 succeeded, 1 anything else)",
-    )
-    logs.add_argument(
-        "--follow-forever",
-        action="store_true",
-        help="stream the log and never stop: for watching a host's own "
-        "writing past the end of a run. Ctrl-C is the only way out",
-    )
-    logs.add_argument(
-        "-n", "--lines", type=int, default=200, metavar="N", help="lines of history (default 200)"
-    )
-    add_interval_flag(logs)
-    logs.add_argument(
-        "--host", metavar="NAME", help="which host the job is on, if it cannot be found"
-    )
-    add_json_flag(
-        logs,
-        "the log as a list of lines, with the host or S3 uri it came from; "
-        "not with -f, which has no end",
-    )
-    logs.set_defaults(func=cmd_logs)
-
-    wait = sub.add_parser(
-        "wait",
-        help="block until jobs end; exit non-zero if any of them did not succeed",
-        description="Polls each job's host and prints one line per job as it ends. No log "
-        "output: `gpuc logs -f <job-id>` is the one-job version that streams. Exit 0 only "
-        "if every job succeeded, so `gpuc submit --json | jq -r .job_id | xargs gpuc wait` "
-        "is a script.",
-    )
-    wait.add_argument("job_ids", nargs="+", metavar="job_id")
-    add_interval_flag(wait)
-    add_jobs_host_flag(wait)
-    add_json_flag(wait, "each job's final state, as `status --json` reports one")
-    wait.set_defaults(func=cmd_wait)
-
-    ssh = sub.add_parser(
-        "ssh",
-        help="a shell on a host, or in a job's workdir; or one command there",
-        description="A host name lands in that host's gpuc home. A job id lands in that "
-        "job's workdir (on scratch, for a host with one), falling back to the job dir "
-        "itself when the workdir has been cleaned away (the log and state are still there).",
-    )
-    ssh.add_argument("target", help="a registered host name, or a job id")
-    ssh.add_argument("--host", help="which host a job id is on, if it is ambiguous")
-    ssh.add_argument(
-        "--print",
-        action="store_true",
-        dest="print_only",
-        help="print the equivalent command line instead of running it",
-    )
-    ssh.add_argument(
-        "command",
-        nargs=argparse.REMAINDER,
-        help="a command line to run there (after `--`), joined with spaces and interpreted "
-        "by a login bash on the host, so pipes and redirections work; gpuc exits with the "
-        "remote command's own exit code. Omit for an interactive shell",
-    )
-    ssh.set_defaults(func=cmd_ssh)
-
-    cancel = sub.add_parser("cancel", help="cancel queued or running jobs")
-    cancel.add_argument("job_ids", nargs="+", metavar="job_id")
-    add_jobs_host_flag(cancel)
-    add_json_flag(cancel)
-    cancel.set_defaults(func=cmd_cancel)
-
-    fetch = sub.add_parser(
-        "fetch", help="copy jobs' outputs from their workdirs on the host to this machine"
-    )
-    fetch.add_argument("job_ids", nargs="+", metavar="job_id")
-    add_jobs_host_flag(fetch)
-    fetch.add_argument(
-        "--path",
-        action="append",
-        default=[],
-        metavar="PATH",
-        help="fetch everything under PATH, relative to the workdir, instead of the job's "
-        "`outputs:`; repeatable, and `.` is the whole workdir",
-    )
-    fetch.add_argument(
-        "--to",
-        default=".",
-        metavar="DIR",
-        help="where to put them: each job's files go under DIR/<job_id>/ (default: here)",
-    )
-    fetch.add_argument(
-        "--list", action="store_true", help="say what would be copied, and copy nothing"
-    )
-    add_json_flag(fetch)
-    fetch.set_defaults(func=cmd_fetch)
-
-    preempt = sub.add_parser(
-        "preempt",
-        help="stop a running job and queue it again, to run from the start",
-        description="Frees a running job's GPUs for something more important without "
-        "losing the job: its runner stops it and syncs whatever it produced, and the host "
-        "queues it again under the same job id as its next attempt. It re-runs from the "
-        "start, in the workdir the stopped attempt left behind -- nothing is re-synced from "
-        "here -- so preempt a job that tolerates being re-run over its own leftovers. "
-        "Queue the job you want to run FIRST: this is refused unless a job already waiting for "
-        "GPUs would be dispatched ahead of the preempted job, since otherwise it would "
-        "only stop it and start it again. Use `gpuc requeue` to re-run a finished job, or "
-        "to run one on another host.",
-    )
-    preempt.add_argument("job_ids", nargs="+", metavar="job_id")
-    preempt.add_argument(
-        "--priority",
-        type=int,
-        metavar="N",
-        help="0-99; queue it again at this priority instead of its own (lower dispatches "
-        "first, so a higher number keeps it out of the way)",
-    )
-    add_jobs_host_flag(preempt)
-    add_json_flag(preempt)
-    preempt.set_defaults(func=cmd_preempt)
-
-    set_ = sub.add_parser(
-        "set",
-        help="change queued or running jobs' priority, estimate or max runtime",
-        description="Each job takes every change or none. A running job picks a new estimate "
-        "or limit up within a minute, without restarting; priority is for queued jobs only "
-        "(`gpuc preempt --priority` re-queues a running one). Times are minutes from the "
-        "runner's start. A finished job is refused, and so is a limit a running job has "
-        "already outlived.",
-    )
-    set_.add_argument("job_ids", nargs="+", metavar="job_id")
-    for settable in settable_mod.FIELDS:
-        set_.add_argument(
-            f"--{settable.option}",
-            type=settable.kind,
-            metavar="N",
-            help=settable.help,
-        )
-        if settable.clearable:
-            set_.add_argument(
-                f"--clear-{settable.option}",
-                action="store_true",
-                help=f"remove the job's {settable.option.replace('-', ' ')}",
-            )
-    add_jobs_host_flag(set_)
-    add_json_flag(set_)
-    set_.set_defaults(func=cmd_set)
-
-    requeue = sub.add_parser("requeue", help="resubmit a job from its S3 spec")
-    requeue.add_argument("job_id")
-    requeue.add_argument(
-        "--host",
-        metavar="NAME",
-        help="submit to this host instead of the one the job ran on",
-    )
-    add_no_git_flag(requeue)
-    add_bootstrap_flag(requeue)
-    add_json_flag(requeue)
-    requeue.set_defaults(func=cmd_requeue)
-
-    pods = sub.add_parser(
-        "pods", help="every pod with our prefix: cost, util, age, which host it is here"
+    pods = add_command(
+        sub,
+        "pods",
+        help="what is billing: every gpuc pod at every provider, with its cost, age and host name",
+        description="Asks each provider whose API key is set (RUNPOD_API_KEY, VAST_API_KEY) "
+        "for the pods whose names start with the configured prefix, registered on this "
+        "machine or not, and each pod for its dispatcher's heartbeat. A pod with no "
+        "heartbeat will not end itself: `gpuc host terminate POD_ID --force`.",
     )
     pods.add_argument(
-        "--no-heartbeat", action="store_true", help="skip the per-pod dispatcher ssh check"
+        "--no-heartbeat",
+        action="store_true",
+        help="do not ssh to each pod for its dispatcher's heartbeat: faster, provider data only",
     )
     add_json_flag(pods)
     pods.set_defaults(func=cmd_pods)
 
-    config = sub.add_parser("config", help="show or create the settings file").add_subparsers(
-        dest="config_command", required=True
+    config = add_command_group(
+        add_command(sub, "config", help="show or create this machine's settings file"),
+        "config_command",
     )
-    config_init = config.add_parser("init", help="write a commented config.toml")
+    config_init = add_command(config, "init", help="write a commented config.toml")
     config_init.add_argument("--force", action="store_true", help="overwrite an existing file")
     add_json_flag(config_init, "the path written, and whether a file was already there")
     config_init.set_defaults(func=cmd_config_init)
-    config_show = config.add_parser("show", help="print the effective settings")
+    config_show = add_command(config, "show", help="print the effective settings")
     add_json_flag(config_show)
     config_show.set_defaults(func=cmd_config_show)
 
-    web = sub.add_parser(
-        "web", help="the web dashboard: serve it, or set the password it asks for"
-    ).add_subparsers(dest="web_command", required=True)
-    serve = web.add_parser(
+    web = add_command_group(
+        add_command(
+            sub, "web", help="the web dashboard: serve it, or set the password it asks for"
+        ),
+        "web_command",
+    )
+    serve = add_command(
+        web,
         "serve",
         help="serve the dashboard over HTTP until Ctrl-C",
         description="Every page and API call is behind the password `gpuc web set-password` "
@@ -1667,8 +1858,8 @@ def build_parser() -> argparse.ArgumentParser:
         "flags at login, then print the systemctl lines to turn it on",
     )
     serve.set_defaults(func=cmd_web_serve)
-    set_password = web.add_parser(
-        "set-password", help="record the dashboard password (bcrypt-hashed, never stored)"
+    set_password = add_command(
+        web, "set-password", help="record the dashboard password (bcrypt-hashed, never stored)"
     )
     set_password.add_argument(
         "--stdin",
@@ -1676,8 +1867,42 @@ def build_parser() -> argparse.ArgumentParser:
         help="read the password from the first line of stdin instead of prompting",
     )
     set_password.set_defaults(func=cmd_web_set_password)
+
+    skill = add_command(
+        sub,
+        "skill",
+        help="print the guide for AI agents, or install it into a project",
+        description="The guide is markdown, and covers what an agent needs to run and watch "
+        "jobs with this build of gpuc.",
+    )
+    skill.add_argument(
+        "--install",
+        nargs="?",
+        const=".",
+        metavar="DIR",
+        help="write it to DIR/.claude/skills/gpuc/SKILL.md instead of printing (DIR defaults to .)",
+    )
+    skill.add_argument("--force", action="store_true", help="overwrite an existing installed copy")
+    skill.set_defaults(func=cmd_skill)
+
+    version = add_command(
+        sub,
+        "version",
+        help="this machine's gpuc version and commit, and the commit each host was last seen on",
+        description="No host is contacted: `gpuc status` asks each host and warns when its "
+        "build differs.",
+    )
+    add_json_flag(version)
+    version.set_defaults(func=cmd_version)
     return parser
 
+
+HEALTH_ARGS_HELP = (
+    "flags for the host's health check, as one quoted string: `--download-url URL` "
+    "(repeatable) replaces the sites it downloads from, `--min-mbps N` the speed it "
+    "requires of each, `--min-free-gb N` the free disk, and `--download-timeout SECONDS` "
+    "how long each download may take"
+)
 
 JSON_HELP = (
     "one JSON document on stdout and nothing else; progress and warnings go to "
@@ -1750,6 +1975,7 @@ def add_rent_flags(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--gpu",
+        metavar="NAMES",
         help="comma-separated GPU names as the provider lists them ('H100 SXM,RTX 4090'; "
         "case, spaces and a leading NVIDIA do not matter), cheapest match wins",
     )
@@ -1760,7 +1986,9 @@ def add_rent_flags(parser: argparse.ArgumentParser) -> None:
         metavar="N",
         help="GPUs on the pod (default 1)",
     )
-    parser.add_argument("--max-price", type=float, help="USD per hour, for the whole pod")
+    parser.add_argument(
+        "--max-price", type=float, metavar="USD", help="USD per hour, for the whole pod"
+    )
     parser.add_argument(
         "--max-price-per-gpu",
         type=float,
@@ -1787,6 +2015,7 @@ def add_rent_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--cuda-min",
         default=DEFAULT_CUDA_MIN,
+        metavar="VERSION",
         help=f"the CUDA floor the catalog is asked for and the pod is created with "
         f"(default {DEFAULT_CUDA_MIN})",
     )
@@ -1798,21 +2027,28 @@ def add_rent_flags(parser: argparse.ArgumentParser) -> None:
         help=f"terminate the pod once its queue has been empty this long "
         f"(default {DEFAULT_IDLE_MINUTES:g})",
     )
-    parser.add_argument("--disk", type=int, help="container disk in GB; default from config")
+    parser.add_argument(
+        "--disk", type=int, metavar="GB", help="container disk in GB; default from config"
+    )
     parser.add_argument("--image", help="pod image; default from config")
     parser.add_argument(
         "--force",
         action="store_true",
         help="rent even if a registered rental that matches is free",
     )
-    parser.add_argument("--name-hint", default="job", help="goes into the pod name")
+    parser.add_argument(
+        "--name-hint",
+        default="job",
+        metavar="TEXT",
+        help="goes into the pod's name, and so the host's (default job)",
+    )
     parser.add_argument(
         "--trusted",
         action="store_true",
         help="send its jobs your own AWS keys, as named in their `secrets:`; by default a "
         "rental gets keys that last 36h and can only use where the job uploads",
     )
-    parser.add_argument("--health-args", default="", help="extra flags for `gpuc.host health`")
+    parser.add_argument("--health-args", default="", metavar="FLAGS", help=HEALTH_ARGS_HELP)
 
 
 def first_run_note() -> None:

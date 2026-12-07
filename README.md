@@ -1,10 +1,18 @@
 # gpu-coordinator
 
-One submit path (`gpuc submit`) for three kinds of GPU host:
+`gpuc` is a job queue for GPUs, for one person with a few machines. You give
+it a command and a number of GPUs. It copies your working directory to a host,
+runs the job when cards are free, uploads the results as it goes, and tells
+you how it went. It needs no sudo and no server: each host keeps its own queue
+under your home directory.
 
-- **local** — this machine and the cards you hand it,
-- **ssh** — a shared box you have no sudo on, using a subset of its GPUs,
-- **rental** — a RunPod pod or Vast.ai instance, rented with `gpuc host rent` and torn down once its queue is empty.
+A host is one of three things, and you submit to all of them the same way:
+
+- **local**: this machine,
+- **ssh**: a machine you reach over SSH, such as a shared box where only some
+  of the GPUs are yours,
+- **rental**: a RunPod pod or Vast.ai instance, rented with one command, that
+  shuts itself down once its queue is empty.
 
 A project by [Brendan Long](https://www.brendanlong.com/pages/about-me.html).
 The announcement post is
@@ -22,42 +30,65 @@ and 28% done.](docs/media/cli.gif)
 The same recording as text, to copy from:
 [asciinema.org/a/8PP1oe2TtjHESE0I](https://asciinema.org/a/8PP1oe2TtjHESE0I).
 
-## The model
-
-Each host runs a small stdlib-only dispatcher out of `~/.gpuc` (or
-`<persistent-root>/gpuc`), and **the host is authoritative** for its own queue,
-its job state, its logs and its own configuration — which cards it may use,
-where it mirrors, what environment its jobs get: `gpuc` asks it over ssh and
-prints what it says. The registry here is an address book (how to reach a host)
-plus a cache of what it last said, so a second machine picks a box up with
-`gpuc host add <name> --ssh …` and adopts what is already there. S3
-is a **mirror**, never the queue — with `s3_bucket` set, specs and the job index
-go up from here and each host mirrors its own logs and state, which is what
-makes `gpuc requeue`, `gpuc logs` after a pod is gone, and `gpuc clean --purge`
-possible. Nothing runs in the background on the control side except the
-optional web dashboard; a rented pod ends itself once its queue has been idle,
-`gpuc pods` shows what is still billing, and `gpuc host terminate` ends one
-outright.
-
 ## Quick start
+
+A job is a short YAML file in the project it runs:
+
+```yaml
+# job.yaml
+name: train-small
+setup: uv sync
+command: uv run python train.py --out results
+gpus: 1
+secrets: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]    # read from your shell at submit
+outputs:
+  - path: results
+    s3: s3://my-bucket/runs/{job_id}
+```
 
 ```sh
 uv tool install "git+https://github.com/brendanlong/gpu-coordinator@main"
-gpuc host add local                          # installs gpuc there; every card nvidia-smi
-                                             # reports, or --gpus 0 (index or GPU-… UUID)
-gpuc submit job.example.yaml --host local    # or a pod from `gpuc host rent --provider runpod --gpu A40`
-gpuc status                                  # queues, running jobs, recent results
-gpuc logs <job-id> -f                        # streams until the job ends, then exits with it
-gpuc wait <job-id> [<job-id> ...]            # the same wait with no log, for a sweep
-gpuc web set-password && gpuc web serve   # the same, in a browser at http://127.0.0.1:8646/
+gpuc host add local                  # register this machine and its GPUs
+gpuc submit job.yaml --host local    # queue the current directory as a job
+gpuc status                          # hosts, queues, running jobs, recent results
+gpuc logs <job-id> -f                # follow the log; exits when the job does
+gpuc wait <job-id> [<job-id> ...]    # or block until jobs end, with no log
 ```
+
+To run it on a rented GPU instead:
+
+```sh
+export RUNPOD_API_KEY=...
+gpuc host rent --provider runpod --gpu A40 --max-price 0.60    # prints the new host's name
+gpuc submit job.yaml --host <that name>
+```
+
+## How it works
+
+- **Each host owns its queue.** A small dispatcher (Python standard library
+  only) runs on the host out of `~/.gpuc` and decides what runs on which card.
+  `gpuc` asks it over ssh and prints what it says, so any of your machines can
+  drive any host, and they all see the same queue.
+- **Nothing runs in the background on your machine**, apart from the optional
+  dashboard. Close the laptop and the job carries on.
+- **Your working tree is the job's code**, uncommitted and untracked files
+  included.
+- **Outputs are uploaded while the job runs**, to S3 or Hugging Face, or left
+  on the host for `gpuc fetch` to copy back.
+- **S3 is an optional mirror, never the queue.** With `s3_bucket` set, job
+  specs, logs and state are copied there, so you can read a job's log and
+  resubmit it (`gpuc requeue`) after its host is gone.
+- **A rental bills until it stops.** It ends itself once its queue has been
+  idle for a while. `gpuc pods` shows what is still billing, and
+  `gpuc host terminate` ends one now.
 
 ## The dashboard
 
-`gpuc web serve` puts every host behind one password: the cards and what each
-is doing, the queue in dispatch order, and the actions the CLI has — logs,
-set priority, estimate and limit, preempt, cancel. It asks the hosts, so it shows what they
-say and nothing a command could not tell you.
+`gpuc web set-password`, then `gpuc web serve`, puts every host on one page at
+http://127.0.0.1:8646/ behind that password: the cards and what each is doing,
+the queue in dispatch order, and buttons for logs, priority, estimate, limit,
+preempt and cancel. It shows what the hosts say, and nothing the CLI could not
+tell you.
 
 ![The gpuc dashboard listing three hosts. desktop (local) has one RTX 4090
 running a fine-tune at 96% utilization. lab (ssh) has two A40s running a grid
@@ -74,17 +105,24 @@ re-fetches its tail as the host writes it:
 in the setup phase, the GPU and S3 checks that run before the job's main phase,
 then training steps and a checkpoint upload to S3.](docs/media/web-logs.png)
 
+## AI agents
+
+`gpuc skill` prints a self-contained guide for an agent running jobs with this
+build, and `gpuc skill --install` writes it into the current project as a
+Claude Code skill. Every command that reports something takes `--json`, and
+the exit codes are listed in `gpuc --help`.
+
 ## Documentation
 
 | | |
 | --- | --- |
-| [`docs/SPEC.md`](docs/SPEC.md) | the goals and non-goals every change is checked against |
 | [`docs/setup.md`](docs/setup.md) | install, adding hosts (local, SSH, RunPod, Vast.ai), config, credentials, upgrading |
-| [`docs/usage.md`](docs/usage.md) | writing and submitting jobs, outputs, the queue, rentals, cleanup, scripting, failures |
+| [`docs/usage.md`](docs/usage.md) | writing and submitting jobs, reading `gpuc status`, outputs, the queue, rentals, cleanup, scripting, failures |
+| [`job.example.yaml`](job.example.yaml) | a commented job spec with every field |
 | [`docs/snakemake.md`](docs/snakemake.md) | `snakemake --executor gpuc`: a workflow of many jobs, each GPU job a gpuc job |
+| [`skills/gpuc/SKILL.md`](skills/gpuc/SKILL.md) | the guide `gpuc skill` prints |
+| [`docs/SPEC.md`](docs/SPEC.md) | the goals and non-goals every change is checked against |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | the contract: on-host state, dispatcher and runner behaviour, transport, provisioning rules, testing rules |
-| [`skills/gpuc/SKILL.md`](skills/gpuc/SKILL.md) | the agent-facing quick guide, self-contained |
-| [`job.example.yaml`](job.example.yaml) | a fully commented job spec |
 
-Run `gpuc --help`, and `--help` on any subcommand, for the authoritative flags
+`gpuc --help` lists the commands, and `--help` on any of them lists its flags
 and defaults.

@@ -725,6 +725,24 @@ def test_every_option_says_what_it_does() -> None:
     assert walk(build_parser(), "gpuc") == []
 
 
+def test_every_command_says_what_it_does_in_its_own_help() -> None:
+    """argparse shows a subcommand's `help` only in its parent's list, so one
+    given nothing else opens `gpuc cancel --help` with a usage line and flags."""
+    import argparse
+
+    from gpuc.control.cli import build_parser
+
+    def walk(parser: argparse.ArgumentParser, path: str) -> list[str]:
+        silent = [] if parser.description else [path]
+        for action in parser._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                for name, sub in action.choices.items():
+                    silent += walk(sub, f"{path} {name}")
+        return silent
+
+    assert walk(build_parser(), "gpuc") == []
+
+
 def test_ssh_help_says_where_it_lands_and_whose_exit_code_it_returns() -> None:
     from gpuc.control.cli import build_parser
 
