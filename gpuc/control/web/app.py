@@ -181,7 +181,7 @@ class Dashboard:
             ("POST", re.compile(r"^/logout$"), Dashboard.logout, True),
             (
                 "GET",
-                re.compile(r"^/static/([a-z]+\.(?:js|css|svg|png|webmanifest))$"),
+                re.compile(r"^/static/([a-z0-9-]+\.(?:js|css|svg|png|webmanifest))$"),
                 Dashboard.static,
                 False,
             ),

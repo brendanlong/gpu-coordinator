@@ -16,6 +16,7 @@ from demo_state import Handler
 from playwright.sync_api import sync_playwright  # pyright: ignore[reportMissingImports]
 
 HERE = Path(__file__).parent
+ICON_PNGS = {180: "touch.png", 192: "icon-192.png", 512: "icon-512.png"}
 
 
 def main() -> None:
@@ -23,7 +24,9 @@ def main() -> None:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     dashboard, logs = HERE / "web-dashboard.png", HERE / "web-logs.png"
-    touch_icon = HERE.parent.parent / "gpuc/control/web/static/touch.png"
+    static = HERE.parent.parent / "gpuc/control/web/static"
+    # Firefox draws a letter instead of an SVG icon, and iOS takes only a 180 pixel PNG.
+    icons = {size: static / name for size, name in ICON_PNGS.items()}
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 1280, "height": 660})
@@ -38,13 +41,14 @@ def main() -> None:
         page.locator("#log-panel").click(position={"x": 5, "y": 5})
         page.screenshot(path=logs)
 
-        # iOS takes its home-screen icon only as a PNG, at 180 pixels.
-        icon = browser.new_page(viewport={"width": 180, "height": 180})
+        icon = browser.new_page()
         icon.goto(url + "static/icon.svg")
-        icon.screenshot(path=touch_icon)
+        for size, path in icons.items():
+            icon.set_viewport_size({"width": size, "height": size})
+            icon.screenshot(path=path)
         browser.close()
     server.shutdown()
-    subprocess.run(["optipng", "-quiet", "-o3", dashboard, logs, touch_icon], check=True)
+    subprocess.run(["optipng", "-quiet", "-o3", dashboard, logs, *icons.values()], check=True)
 
 
 if __name__ == "__main__":
