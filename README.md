@@ -1,4 +1,4 @@
-# gpu-coordinator
+# <img src="gpuc/control/web/static/logo.svg" alt="" width="36" height="36" align="top"> gpu-coordinator
 
 One submit path (`gpuc submit`) for three kinds of GPU host:
 
