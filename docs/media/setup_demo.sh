@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Builds $GPUC_DEMO for `record_cli.sh`: a scratch registry, a local host with its
 # own gpuc home, a project with the two specs `demo.sh` submits, and one
-# finished job so `gpuc status` has a `done` line. Needs a local GPU.
+# finished job so `gpuc status` has a `done` line. Needs a GPU: this machine's,
+# or with GPUC_DEMO_SSH=user@host (and GPUC_DEMO_PORT) that machine's, where the
+# host's gpuc home is ~/gpuc-demo.
 #
 # The gpuc it puts on PATH is this checkout's, so the recording shows the code
 # in the tree and bootstrap ships it. Rerunning cancels the last run's jobs
@@ -24,6 +26,9 @@ for h in json.load(sys.stdin)["hosts"]:
     for j in h["running"] + h["queued"]:
         print(j["job_id"])
 ' | xargs -r gpuc cancel || true
+  if [ -n "${GPUC_DEMO_SSH:-}" ]; then
+    gpuc ssh workstation -- 'rm -rf "$HOME/gpuc-demo"' || true
+  fi
   rm -rf "$DEMO"
 fi
 mkdir -p "$DEMO/project"
@@ -93,7 +98,12 @@ gpuc config init >/dev/null
 # One card, so the second job queues behind the first instead of starting
 # beside it. Its dispatcher knows nothing of any other on this machine, so pick
 # a card nobody else is using: GPUC_DEMO_GPU, default 0.
-gpuc host add workstation --gpuc-home "$DEMO/gpuc-home" --gpus "${GPUC_DEMO_GPU:-0}"
+if [ -n "${GPUC_DEMO_SSH:-}" ]; then
+  where=(--ssh "$GPUC_DEMO_SSH" --port "${GPUC_DEMO_PORT:-22}" --gpuc-home '$HOME/gpuc-demo')
+else
+  where=(--gpuc-home "$DEMO/gpuc-home")
+fi
+gpuc host add workstation "${where[@]}" --gpus "${GPUC_DEMO_GPU:-0}"
 gpuc host bootstrap workstation
 seed=$(gpuc submit seed.yaml --host workstation --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["job_id"])')
 gpuc wait "$seed"
