@@ -159,7 +159,7 @@ job.
 
 ```
 host gpubox [ssh]  gpus 0/2 free (driver 580.126.09)
-  dispatcher 2s ago
+  dispatcher up, heartbeat 2s ago
   gpu     [2] busy NVIDIA A40 45 GB (41210 MiB, 98% util)
   gpu     [3] busy NVIDIA A40 45 GB (38112 MiB, 100% util)
   shared  [4] IN USE NVIDIA A40 45 GB (20480 MiB, 87% util)
@@ -174,7 +174,7 @@ host gpubox [ssh]  gpus 0/2 free (driver 580.126.09)
 | line | what it says |
 | --- | --- |
 | `host` | the host's name and kind, and how many of the cards it owns are free right now |
-| `dispatcher` | how long ago the host's queue last checked in. `DOWN` means nothing new will start until `gpuc host bootstrap <host>` or the next submit restarts it; running jobs carry on |
+| `dispatcher` | `up`, and how long ago the host's queue last checked in. `DOWN` means nothing new will start until `gpuc host bootstrap <host>` or the next submit restarts it; running jobs carry on |
 | `gpu`, `shared` | one card each, by nvidia-smi index, with the memory and utilization nvidia-smi reports. `free`; `busy`: a gpuc job has it; `IN USE`: a shared card somebody else is on; `UNAVAILABLE`: configured, but nvidia-smi does not report it |
 | `pod` | on a rental: the provider's pod id, status, hourly price and age |
 | `running` | the phase (`setup`, `preflight`, `main`, then `sync` for the last upload), how long it has run, its cards' utilization, which cards it holds, and how long is left: `(36%)` is measured by the job's `progress_command`, `(est)` is only your estimate |

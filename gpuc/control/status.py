@@ -950,7 +950,7 @@ def render(
     if view.draining:
         flags.append("DRAINING")
     dispatcher = (
-        f"dispatcher {view.heartbeat_age_s:.0f}s ago"
+        f"dispatcher up, heartbeat {view.heartbeat_age_s:.0f}s ago"
         if view.dispatcher_alive
         else "dispatcher DOWN (submit or bootstrap restarts it)"
     )
