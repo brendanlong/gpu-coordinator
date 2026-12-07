@@ -23,6 +23,7 @@ def main() -> None:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     dashboard, logs = HERE / "web-dashboard.png", HERE / "web-logs.png"
+    touch_icon = HERE.parent.parent / "gpuc/control/web/static/touch.png"
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 1280, "height": 660})
@@ -36,9 +37,14 @@ def main() -> None:
         page.check("#log-follow")
         page.locator("#log-panel").click(position={"x": 5, "y": 5})
         page.screenshot(path=logs)
+
+        # iOS takes its home-screen icon only as a PNG, at 180 pixels.
+        icon = browser.new_page(viewport={"width": 180, "height": 180})
+        icon.goto(url + "static/icon.svg")
+        icon.screenshot(path=touch_icon)
         browser.close()
     server.shutdown()
-    subprocess.run(["optipng", "-quiet", "-o3", dashboard, logs], check=True)
+    subprocess.run(["optipng", "-quiet", "-o3", dashboard, logs, touch_icon], check=True)
 
 
 if __name__ == "__main__":

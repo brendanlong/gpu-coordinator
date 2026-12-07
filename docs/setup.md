@@ -165,6 +165,9 @@ It has no TLS: only use `--bind 0.0.0.0` on a VPN or behind a proxy.
 `gpuc web serve --install` writes a systemd user service for it (not enabled;
 the command prints how).
 
+Browsers offer to install the page as an app only over HTTPS or on localhost,
+so from another machine that means a proxy that adds TLS.
+
 ## Upgrading
 
 ```sh

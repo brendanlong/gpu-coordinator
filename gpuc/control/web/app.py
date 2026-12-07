@@ -62,6 +62,8 @@ STATIC_TYPES = {
     ".js": "text/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".webmanifest": "application/manifest+json",
 }
 
 
@@ -177,7 +179,12 @@ class Dashboard:
             ("GET", re.compile(r"^/login$"), Dashboard.login_form, False),
             ("POST", re.compile(r"^/login$"), Dashboard.login, False),
             ("POST", re.compile(r"^/logout$"), Dashboard.logout, True),
-            ("GET", re.compile(r"^/static/([a-z]+\.(?:js|css|svg))$"), Dashboard.static, False),
+            (
+                "GET",
+                re.compile(r"^/static/([a-z]+\.(?:js|css|svg|png|webmanifest))$"),
+                Dashboard.static,
+                False,
+            ),
             ("GET", re.compile(r"^/api/status$"), Dashboard.api_status, True),
             ("GET", re.compile(r"^/api/hosts$"), Dashboard.api_hosts, True),
             ("GET", re.compile(r"^/api/config$"), Dashboard.api_config, True),
