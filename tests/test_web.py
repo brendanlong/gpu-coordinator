@@ -305,18 +305,25 @@ def test_each_page_can_be_installed_with_icons_the_server_has(client: Client, pa
         assert status == 200
         return headers["content-type"], data
 
+    def png_size(data: bytes) -> str:
+        assert data[:8] == b"\x89PNG\r\n\x1a\n"
+        return "{}x{}".format(*struct.unpack(">II", data[16:24]))
+
     kind, png = linked("apple-touch-icon")
-    assert kind == "image/png"
-    assert png[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", png[16:24]) == (180, 180)
+    assert kind == "image/png" and png_size(png) == "180x180"
 
     kind, manifest = linked("manifest")
     assert kind == "application/manifest+json"
     document = json.loads(manifest)
     assert document["start_url"] == "/" and document["display"] == "standalone"
-    assert {icon["purpose"] for icon in document["icons"]} == {"any", "maskable"}
+    # Chromium installs only with both sizes, and Firefox draws a letter for an SVG.
+    assert {(icon["sizes"], icon["purpose"]) for icon in document["icons"]} == {
+        (size, purpose) for size in ("192x192", "512x512") for purpose in ("any", "maskable")
+    }
     for icon in document["icons"]:
-        status, headers, _ = client.get(icon["src"])
-        assert status == 200 and headers["content-type"] == icon["type"]
+        status, headers, data = client.get(icon["src"])
+        assert status == 200 and headers["content-type"] == "image/png" == icon["type"]
+        assert png_size(data) == icon["sizes"]
 
 
 def test_logout_ends_the_session(logged_in: Client) -> None:

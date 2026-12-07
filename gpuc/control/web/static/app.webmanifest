@@ -6,7 +6,9 @@
   "background_color": "#111418",
   "theme_color": "#1a1f26",
   "icons": [
-    {"src": "/static/icon.svg", "type": "image/svg+xml", "sizes": "192x192 512x512", "purpose": "any"},
-    {"src": "/static/icon.svg", "type": "image/svg+xml", "sizes": "192x192 512x512", "purpose": "maskable"}
+    {"src": "/static/icon-192.png", "type": "image/png", "sizes": "192x192", "purpose": "any"},
+    {"src": "/static/icon-192.png", "type": "image/png", "sizes": "192x192", "purpose": "maskable"},
+    {"src": "/static/icon-512.png", "type": "image/png", "sizes": "512x512", "purpose": "any"},
+    {"src": "/static/icon-512.png", "type": "image/png", "sizes": "512x512", "purpose": "maskable"}
   ]
 }

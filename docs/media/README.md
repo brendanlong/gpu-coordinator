@@ -35,8 +35,9 @@ uv run --with playwright python docs/media/screenshot_web.py
 uv run python docs/media/demo_state.py 8747     # to look at it yourself
 ```
 
-The same script draws `gpuc/control/web/static/touch.png`, the home-screen icon
-iOS wants as a PNG, from `icon.svg` beside it. `icon.svg` is the logo on a solid
+The same script draws the PNGs in `gpuc/control/web/static/` that an installed
+app's icon comes from (`icon-192.png`, `icon-512.png`, and `touch.png` for iOS)
+from `icon.svg` beside them. `icon.svg` is the logo on a solid
 tile with room to be cropped to a circle; change the two together.
 
 Curating a state means curating every field the page reads. Leaving one null
