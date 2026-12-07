@@ -1,0 +1,12 @@
+{
+  "name": "gpuc dashboard",
+  "short_name": "gpuc",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#111418",
+  "theme_color": "#1a1f26",
+  "icons": [
+    {"src": "/static/icon.svg", "type": "image/svg+xml", "sizes": "192x192 512x512", "purpose": "any"},
+    {"src": "/static/icon.svg", "type": "image/svg+xml", "sizes": "192x192 512x512", "purpose": "maskable"}
+  ]
+}

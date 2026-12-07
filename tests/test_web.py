@@ -11,6 +11,7 @@ import http.client
 import io
 import json
 import re
+import struct
 import sys
 import threading
 from pathlib import Path
@@ -288,6 +289,34 @@ def test_each_page_names_an_icon_the_server_has_without_a_session(
     client.cookies.clear()
     status, headers, _ = client.get(match.group(1).decode())
     assert status == 200 and headers["content-type"] == "image/svg+xml"
+
+
+@pytest.mark.parametrize("page", ["/", "/login"])
+def test_each_page_can_be_installed_with_icons_the_server_has(client: Client, page: str) -> None:
+    if page == "/":
+        client.login()
+    _, _, body = client.get(page)
+    client.cookies.clear()
+
+    def linked(rel: str) -> tuple[str, bytes]:
+        match = re.search(rb'<link rel="%s"[^>]* href="([^"]+)"' % rel.encode(), body)
+        assert match is not None
+        status, headers, data = client.get(match.group(1).decode())
+        assert status == 200
+        return headers["content-type"], data
+
+    kind, png = linked("apple-touch-icon")
+    assert kind == "image/png"
+    assert png[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", png[16:24]) == (180, 180)
+
+    kind, manifest = linked("manifest")
+    assert kind == "application/manifest+json"
+    document = json.loads(manifest)
+    assert document["start_url"] == "/" and document["display"] == "standalone"
+    assert {icon["purpose"] for icon in document["icons"]} == {"any", "maskable"}
+    for icon in document["icons"]:
+        status, headers, _ = client.get(icon["src"])
+        assert status == 200 and headers["content-type"] == icon["type"]
 
 
 def test_logout_ends_the_session(logged_in: Client) -> None:
