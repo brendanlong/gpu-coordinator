@@ -19,13 +19,13 @@ The announcement post is
 [on brendanlong.com](https://www.brendanlong.com/gpuc-a-single-user-gpu-queue-that-doesnt-require-sudo.html)
 and [on LessWrong](https://www.lesswrong.com/posts/PPzBbskPM2Baz7CL8/gpuc-a-single-user-gpu-queue-that-doesn-t-require-sudo).
 
-![A terminal session: cat job.yaml shows a five-line spec; gpuc submit sends it
+![A terminal session: cat job.yaml shows a short spec; gpuc submit sends it
 to the host workstation, which starts it at once; a second submit queues
 eval-checkpoints behind it; gpuc status prints the card, the running job with
 its estimated finish, the queued job with its priority and projected start, and
 the job that finished before them; gpuc logs -f streams the training output as
 it is written; and a last gpuc status has the running job at 100% utilization
-and 28% done.](docs/media/cli.gif)
+and 27% done.](docs/media/cli.gif)
 
 The same recording as text, to copy from:
 [asciinema.org/a/8PP1oe2TtjHESE0I](https://asciinema.org/a/8PP1oe2TtjHESE0I).
