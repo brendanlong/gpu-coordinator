@@ -81,7 +81,7 @@ outputs:
 
 - `s3` destinations must contain `{job_id}`, so runs never overwrite each other.
   An `hf` output goes under `<job-id>/` in the repo unless `hf_path` says
-  where, and `hf_path` must contain `{job_id}` too. `hf_create: true` creates
+  where, and then `{job_id}` must be in `hf_path` or in `hf`. `hf_create: true` creates
   the repo if it does not exist.
 - The job needs credentials for its destinations in `secrets`: the two AWS
   keys for `s3`, `HF_TOKEN` for `hf`.
@@ -218,7 +218,8 @@ shell again. It goes to the host the job ran on unless `--host` names another.
 
 **How a job is stopped.** Cancel, preempt and `max_runtime_min` send the job
 SIGTERM, then SIGKILL 15 seconds later; trap SIGTERM if you want to save
-something. Its outputs are uploaded one last time afterwards. Anything the job
+something. If it had reached `main`, its outputs are uploaded one last time
+afterwards. Anything the job
 started (dataloader workers, servers) is stopped with it, except that on a
 host without systemd user sessions (RunPod included) a process that
 daemonizes itself can escape.
@@ -290,8 +291,9 @@ gpuc host set <name> --idle-min 0    # or: let it finish its queue, then stop
 ```
 
 A pod whose setup was interrupted, or whose gpuc died, will not stop itself.
-`gpuc pods` shows them with no heartbeat; end them with `gpuc host terminate
-<pod-id> --force`.
+`gpuc pods` shows it with no heartbeat, but so does a pod that is registered
+on another of your machines or is still being set up. Once you know which it
+is, `gpuc host terminate <pod-id> --force` ends it.
 
 ## Disk cleanup
 

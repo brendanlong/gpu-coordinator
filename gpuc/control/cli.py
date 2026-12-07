@@ -129,7 +129,7 @@ GPUS_HELP = (
     "nvidia-smi indices or GPU UUIDs, comma-separated "
     "(`--gpus 2,3` or `--gpus GPU-8064...,3`), or `all` for every card that is not "
     "shared, including ones added later. `gpuc host probe NAME --all-gpus` lists a "
-    "host's cards. It is a ceiling: only the listed cards "
+    "registered host's cards. It is a ceiling: only the listed cards "
     "nvidia-smi reports are used, resolved to UUIDs on the host at every dispatch "
     "pass, so jobs are always pinned by UUID"
 )
@@ -139,6 +139,13 @@ SHARED_GPUS_HELP = (
     "--gpus and never overlapping it. Only a job with `use_shared: true` is "
     "dispatched to one, only once the owned cards are full, and only while "
     "nvidia-smi says the card holds no memory and is doing no work"
+)
+
+HEALTH_ARGS_HELP = (
+    "flags for the host's health check, as one quoted string: `--download-url URL` "
+    "(repeatable) replaces the sites it downloads from, `--min-mbps N` the speed it "
+    "requires of each, `--min-free-gb N` the free disk, and `--download-timeout SECONDS` "
+    "how long each download may take"
 )
 
 
@@ -1090,12 +1097,16 @@ exit codes:
   {EXIT_INTERRUPTED}  interrupted
 """
 
-Commands = Any
-"""What `add_subparsers` returns; argparse does not export the type."""
+Commands = argparse._SubParsersAction  # pyright: ignore[reportPrivateUsage]
+"""What `add_subparsers` returns, which argparse has no public name for."""
 
 
 def add_command(
-    commands: Commands, name: str, *, help: str, description: str | None = None
+    commands: Commands[argparse.ArgumentParser],
+    name: str,
+    *,
+    help: str,
+    description: str | None = None,
 ) -> argparse.ArgumentParser:
     """A subcommand whose own `--help` says what it does.
 
@@ -1108,7 +1119,9 @@ def add_command(
     )
 
 
-def add_command_group(parser: argparse.ArgumentParser, dest: str) -> Commands:
+def add_command_group(
+    parser: argparse.ArgumentParser, dest: str
+) -> Commands[argparse.ArgumentParser]:
     return parser.add_subparsers(dest=dest, required=True, title="commands", metavar="COMMAND")
 
 
@@ -1132,9 +1145,10 @@ def build_parser() -> argparse.ArgumentParser:
         "add",
         help="register a host and set it up: this machine, one reached over ssh, or a pod "
         "already rented",
-        description="With neither --ssh nor --pod the host is this machine. The host is then "
-        "bootstrapped: uv, a Python and gpuc are installed under your home directory there, "
-        "and its driver, disk and download speed are checked. A host another of your "
+        description="With neither --ssh nor --pod the host is this machine. Unless it "
+        "already has this build of gpuc, the host is then bootstrapped: uv, a Python and "
+        "gpuc are installed under your home directory there, and its driver, disk and "
+        "download speed are checked. A host another of your "
         "machines already set up is adopted as it is: its config and queue are read, not "
         "replaced, so give the same --persistent-root or --gpuc-home that machine used. "
         "`gpuc host rent` rents a new pod; this command's --pod is for one that already "
@@ -1296,9 +1310,9 @@ def build_parser() -> argparse.ArgumentParser:
         host,
         "probe",
         help="ask a host what it has: GPUs, driver, disk, uv and Python",
-        description="Changes nothing on the host and works before it is bootstrapped, so it "
-        "is where the indices and UUIDs for --gpus come from, and the first thing to run "
-        "when a host cannot be reached.",
+        description="Changes nothing on the host and works before it is bootstrapped (after "
+        "`gpuc host add NAME --no-bootstrap`), so it is where the indices and UUIDs for "
+        "--gpus come from, and the first thing to run when a host cannot be reached.",
     )
     probe.add_argument("name")
     probe.add_argument(
@@ -1509,9 +1523,9 @@ def build_parser() -> argparse.ArgumentParser:
         sub,
         "status",
         help="every host's cards, queue, running and recent jobs; or exactly the jobs named",
-        description="With no job ids, every host's cards, queue, running jobs and recent "
-        "finished ones. With job ids, those jobs and nothing else, whatever state they are "
-        "in, one line each; an id no host has is exit 4, after the rest are reported.",
+        description="With job ids, those jobs and nothing else, whatever state they are in, "
+        "one line each and one question per host; an id no host has is exit 4, after the "
+        "rest are reported.",
     )
     status.add_argument("job_ids", nargs="*", metavar="job_id", help="report exactly these jobs")
     status.add_argument(
@@ -1586,9 +1600,8 @@ def build_parser() -> argparse.ArgumentParser:
         "wait",
         help="block until jobs end; exit non-zero if any of them did not succeed",
         description="Polls each job's host and prints one line per job as it ends. No log "
-        "output: `gpuc logs -f <job-id>` is the one-job version that streams. Exit 0 only "
-        "if every job succeeded, so `gpuc submit --json | jq -r .job_id | xargs gpuc wait` "
-        "is a script.",
+        "output: `gpuc logs -f <job-id>` is the one-job version that streams. "
+        "`gpuc submit --json | jq -r .job_id | xargs gpuc wait` is a script.",
     )
     wait.add_argument("job_ids", nargs="+", metavar="job_id")
     add_interval_flag(wait)
@@ -1656,8 +1669,8 @@ def build_parser() -> argparse.ArgumentParser:
         "cancel",
         help="cancel queued or running jobs",
         description=f"A queued job never starts. A running one gets SIGTERM, then SIGKILL "
-        f"{KILL_GRACE_S:g}s later, along with everything it started; its outputs are uploaded "
-        f"one last time. A cancelled job is not run again: "
+        f"{KILL_GRACE_S:g}s later, along with everything it started; if it had reached `main`, "
+        f"its outputs are uploaded one last time. A cancelled job is not run again: "
         f"`gpuc preempt` is the one that stops a job and queues it again.",
     )
     cancel.add_argument("job_ids", nargs="+", metavar="job_id")
@@ -1799,13 +1812,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="what is billing: every gpuc pod at every provider, with its cost, age and host name",
         description="Asks each provider whose API key is set (RUNPOD_API_KEY, VAST_API_KEY) "
         "for the pods whose names start with the configured prefix, registered on this "
-        "machine or not, and each pod for its dispatcher's heartbeat. A pod with no "
-        "heartbeat will not end itself: `gpuc host terminate POD_ID --force`.",
+        "machine or not, and each running pod that is registered here for its dispatcher's "
+        "heartbeat. No heartbeat means the pod is registered on another machine, is still "
+        "being set up, or has a dead dispatcher and will never end itself: "
+        "`gpuc host add NAME --pod POD_ID` lets this machine ask it, and "
+        "`gpuc host terminate POD_ID --force` ends one known to be dead.",
     )
     pods.add_argument(
         "--no-heartbeat",
         action="store_true",
-        help="do not ssh to each pod for its dispatcher's heartbeat: faster, provider data only",
+        help="do not ssh to the pods registered here for their dispatchers' heartbeats: "
+        "faster, provider data only",
     )
     add_json_flag(pods)
     pods.set_defaults(func=cmd_pods)
@@ -1896,13 +1913,6 @@ def build_parser() -> argparse.ArgumentParser:
     version.set_defaults(func=cmd_version)
     return parser
 
-
-HEALTH_ARGS_HELP = (
-    "flags for the host's health check, as one quoted string: `--download-url URL` "
-    "(repeatable) replaces the sites it downloads from, `--min-mbps N` the speed it "
-    "requires of each, `--min-free-gb N` the free disk, and `--download-timeout SECONDS` "
-    "how long each download may take"
-)
 
 JSON_HELP = (
     "one JSON document on stdout and nothing else; progress and warnings go to "

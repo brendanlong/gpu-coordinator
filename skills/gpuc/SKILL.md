@@ -18,7 +18,7 @@ gpuc status                                   # which hosts exist, and what they
 gpuc submit job.yaml --host <host> --json     # from the project directory; .job_id is the id
 gpuc logs <jobid> -n 50                       # check it reached phase `main` and looks right
 gpuc wait <jobid>                             # block until it ends; exit 0 only if it succeeded
-gpuc fetch <jobid>                            # copy outputs kept on the host to ./<jobid>/
+gpuc fetch <jobid>                            # copy its outputs from the host to ./<jobid>/
 ```
 
 - **Use a host that is already registered** before renting one. Renting costs
@@ -176,7 +176,7 @@ Rules that avoid the classic failures:
 ```bash
 gpuc submit job.yaml --host <host>   # any name from `gpuc host list`
 gpuc status                          # every host: free cards, queue, running jobs, recent results
-gpuc status <jobid> [<jobid> ...]    # exactly these jobs, one line each, whatever their state
+gpuc status <jobid> [<jobid> ...]    # exactly these jobs, one line each; one question per host
 gpuc status --all                    # adds jobs only the S3 index knows (a host that lost its state)
 gpuc logs <jobid>                    # the end of the log (-n N lines); from S3 when the host is gone
 gpuc logs <jobid> -f                 # follow until the job ends, then exit with its outcome
@@ -233,7 +233,7 @@ per id.
 
 | command | what it does |
 | --- | --- |
-| `gpuc cancel <jobid> ...` | SIGTERM, then SIGKILL, of each job's process tree. The final upload still runs. The job is not run again |
+| `gpuc cancel <jobid> ...` | SIGTERM, then SIGKILL, of each job's process tree. The final upload still runs, if the job had reached `main`. The job is not run again |
 | `gpuc preempt <jobid> --priority 60` | running jobs only: stop it and queue it again under the same id. It **re-runs from the start** in the same workdir |
 | `gpuc set <jobid> --priority 10 --estimate 150 --max-runtime 600` | change a submitted job **without restarting it**; any subset of the flags, all applied or none |
 | `gpuc requeue <jobid> --host <host>` | run a finished or lost job again as a new job, from the spec mirrored to S3. Needs `s3_bucket` set, and re-syncs the workdir from your current directory |
@@ -262,6 +262,8 @@ per id.
 | `no-outputs` | the output path was never written; `gpuc fetch <jobid> --path <dir>` recovers what a mistyped `outputs:` missed |
 | `terminated`, `runner-died` | gpuc itself was killed or crashed on the host |
 | `host-restarted` | its host kept restarting under it |
+| `gpu-assert`, `needs N GPUs, host owns M` | the host lost cards the job had or needed |
+| `spawn-failed`, `checkout-lost` | the host could not start the job or put its code back; `docs/usage.md` has the detail |
 
 A job that ended for a reason of its own and *also* lost its upload keeps its
 reason and lists `sync` or `no-outputs` under `problems`. A preempted job goes
@@ -397,7 +399,8 @@ gpuc host set <host> --idle-min 0    # or: let it finish its queue, then end its
 - **Nothing on this machine watches a pod after it is set up, or ends one on
   its own.** A pod whose dispatcher dies never idles out and bills until a
   person ends it: `gpuc pods` shows every pod with our prefix, its hourly cost
-  and its heartbeat.
+  and its heartbeat. No heartbeat does not prove a dead dispatcher: a pod
+  registered only on another machine, or still being set up, shows none too.
 - A rental's disk goes with it. It refuses outputs with no `s3` or `hf`
   destination at submit.
 - A rental, rented or adopted with `--pod`, never gets your AWS keys
@@ -432,8 +435,8 @@ gpuc host set <host> --idle-min 0    # or: let it finish its queue, then end its
 
 - **Workdirs clean themselves up.** A host sweeps finished jobs' workdirs a
   day after they end (`gpuc host set <host> --workdir-days N` changes it).
-  Logs, state and specs are never swept, and `gpuc requeue` rebuilds a workdir
-  from your current directory whenever it is gone. The sweep refuses a job
+  Logs, state and specs are never swept, and `gpuc requeue` runs a job again
+  as a new job, from the mirrored spec and the code in your current directory. The sweep refuses a job
   whose spec says `cleanup: never` and one whose `outputs:` have not reached
   S3 or HF; `gpuc status` names them.
 - **`gpuc fetch <job-id>`** copies a job's `outputs:` (less what came with the

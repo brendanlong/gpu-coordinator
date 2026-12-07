@@ -66,7 +66,7 @@ default a host uses every card it has.
 ```sh
 gpuc host add gpubox --ssh me@gpubox --gpus 2,3               # only cards 2 and 3
 gpuc host set gpubox --shared-gpus 4,5                        # may borrow 4 and 5 when idle
-gpuc host probe gpubox --all-gpus                             # what the box has
+gpuc host probe gpubox --all-gpus                             # what the box has, once it is added
 ```
 
 Cards can be named by nvidia-smi index or UUID. Shared cards are only used by
@@ -154,8 +154,9 @@ needs permission to make them, once:
 - **Your own keys must be the IAM user's long-term keys**, not temporary ones
   from SSO or a role. The temporary keys can do no more than the user can, so
   an IAM user that can only reach your buckets keeps them that way.
-- **A job on a rental that reads other data from S3**, or runs longer than 36
-  hours, or uses a bucket encrypted with your own KMS key, needs a rental you
+- **A job on a rental that reads other data from S3**, or may still be
+  uploading 36 hours after it was submitted (time in the queue counts), or
+  uses a bucket encrypted with your own KMS key, needs a rental you
   trust with your own keys: `gpuc host rent --trusted`, or
   `gpuc host add <name> --pod <id> --trusted` for one already rented.
 - **Each machine decides trust for itself**, and a rental is untrusted unless

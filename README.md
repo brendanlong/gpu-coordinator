@@ -63,6 +63,9 @@ gpuc host rent --provider runpod --gpu A40 --max-price 0.60    # prints the new 
 gpuc submit job.yaml --host <that name>
 ```
 
+A rental is never sent your own AWS keys, so S3 outputs there need one IAM
+permission first: see [credentials for jobs](docs/setup.md#credentials-for-jobs).
+
 ## How it works
 
 - **Each host owns its queue.** A small dispatcher (Python standard library
