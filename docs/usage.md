@@ -2,7 +2,8 @@
 
 Running jobs once you have a host ([setup.md](setup.md)). This covers what
 each part does; `gpuc <command> --help` lists every flag. A pipeline of many
-dependent jobs is [snakemake.md](snakemake.md).
+dependent jobs is [snakemake.md](snakemake.md), and `gpuc skill` prints a
+shorter guide written for AI agents.
 
 ## Quick start
 
@@ -31,6 +32,9 @@ tracks plus untracked ones that are not `.gitignore`d, uncommitted changes
 included. (`--no-git` for a directory that is not a repository.) Keep large
 data out of it; see [the data directory](#the-hosts-data-directory).
 
+The job id that `submit` prints (`20260928-175415-222203`) is what every other
+command takes. `name` is only a label.
+
 ## The job spec
 
 YAML or JSON. `job.example.yaml` in the repo root is a commented example of
@@ -52,12 +56,17 @@ every field.
 | `auto_preempt` | `false` | let the job be bumped by higher-priority work: see [preemption](#preemption) |
 | `use_shared` | `false` | may use the host's [shared GPUs](#shared-gpus) |
 | `cleanup` | `on_success` | when the job's checkout is deleted: `on_success`, `always` or `never` |
+| `python` | `uv run --no-sync python` | how to run Python in the job's environment, for the GPU check below. Set it when the project is not a uv project: `.venv/bin/python` |
+| `sync_interval_s` | `180` | how often outputs are uploaded while the job runs |
+| `progress_interval_s` | `60` | how often `progress_command` is run |
+
+A key gpuc does not know is refused at submit, so a typo cannot silently do
+nothing.
 
 Before `command` runs, gpuc checks inside the job's environment that the CUDA
 driver can use its GPUs (and, if the job has torch, that torch can too) and
-that every output destination is writable. The check runs under the uv
-project's Python; set `python:` if yours is different. A job fails early, with
-the reason in its log, rather than after hours of training.
+that every output destination is writable. A job fails early, with the reason
+in its log, rather than after hours of training.
 
 ## Outputs
 
@@ -71,6 +80,11 @@ outputs:
 ```
 
 - `s3` destinations must contain `{job_id}`, so runs never overwrite each other.
+  An `hf` output goes under `<job-id>/` in the repo unless `hf_path` says
+  where, and then `{job_id}` must be in `hf_path` or in `hf`. `hf_create: true` creates
+  the repo if it does not exist.
+- The job needs credentials for its destinations in `secrets`: the two AWS
+  keys for `s3`, `HF_TOKEN` for `hf`.
 - Uploads happen every few minutes while the job runs, not just at the end.
 - Files that were already in your checkout are not treated as outputs.
 - An output with no destination stays on the host until you delete it;
@@ -139,6 +153,51 @@ progress_command: "tail -1 progress.txt"    # the job writes 0.37, or 37%
 `gpuc set <job-id> --estimate N` changes the estimate on a queued or running
 job.
 
+## Reading `gpuc status`
+
+`gpuc status` asks every host and prints a block for each:
+
+```
+host gpubox [ssh]  gpus 0/2 free (driver 580.126.09)
+  dispatcher up, heartbeat 2s ago
+  gpu     [2] busy NVIDIA A40 45 GB (41210 MiB, 98% util)
+  gpu     [3] busy NVIDIA A40 45 GB (38112 MiB, 100% util)
+  shared  [4] IN USE NVIDIA A40 45 GB (20480 MiB, 87% util)
+  running train-small (20260928-175415-222203) phase=main 1h12m util 99% gpu=2,3 eta 2h10m (36%)
+  queued  eval-checkpoints (20260928-175419-d5876b) prio=30 est 1h00m starts in ~2h10m
+  queued  sweep-lr (20260928-180102-9c41aa) prio=50 needs 2 gpus starts in ~3h10m auto-preempt
+  free    next card in ~2h10m (20260928-175415-222203)
+  done    train-tiny (20260928-175352-6be5c4) succeeded 13s ago, avg util 93% on 1 gpu
+  done    eval-old (20260928-171120-0a77e1) failed (exit 1) 40m ago
+```
+
+| line | what it says |
+| --- | --- |
+| `host` | the host's name and kind, and how many of the cards it owns are free right now |
+| `dispatcher` | `up`, and how long ago the host's queue last checked in. `DOWN` means nothing new will start until `gpuc host bootstrap <host>` or the next submit restarts it; running jobs carry on |
+| `gpu`, `shared` | one card each, by nvidia-smi index, with the memory and utilization nvidia-smi reports. `free`; `busy`: a gpuc job has it; `IN USE`: a shared card somebody else is on; `UNAVAILABLE`: configured, but nvidia-smi does not report it |
+| `pod` | on a rental: the provider's pod id, status, hourly price and age |
+| `running` | the phase (`setup`, `preflight`, `main`, then `sync` for the last upload), how long it has run, its cards' utilization, which cards it holds, and how long is left: `(36%)` is measured by the job's `progress_command`, `(est)` is only your estimate |
+| `queued` | jobs in the order they will be taken, with their priority. `starts in` is projected from the estimates of the jobs ahead, and is missing when they gave none |
+| `free` | when the next card is expected to come free, on a host with none |
+| `done` | the last five finished jobs (`--recent N`, `--since 24h`): outcome, [reason](#when-a-job-fails), how long ago, and mean GPU utilization over `main` |
+
+Words in capitals are things to act on:
+
+| flag | meaning |
+| --- | --- |
+| `ERROR`, `WARNING` | under the host line: something about the host itself, with what to do |
+| `UPLOAD FAILING` | a running job's output is not reaching its destination. Check it now rather than after the job has run for hours |
+| `outputs not uploaded` | a finished job's results are still only on the host: `gpuc fetch <job-id>` |
+| `OUTPUTS LOST` | a rental shut down without managing to upload them. Only running the job again brings them back |
+| `kept on host: ...` | outputs with no destination, waiting on the host for `gpuc fetch` |
+| `DRAINING` | a rental that is finishing its uploads before it shuts down |
+| `auto-preempt` | the job gives its cards up to any job ahead of it: see [preemption](#preemption) |
+| `UNASKABLE`, `GONE` | instead of the block: see [below](#when-a-job-fails) |
+
+`gpuc status <job-id> ...` prints one line for each job named instead, whatever
+state it is in.
+
 ## Managing jobs
 
 ```sh
@@ -152,15 +211,18 @@ gpuc ssh <job-id>                            # a shell in the job's directory
 `cancel`, `preempt`, `set`, `wait`, `fetch` and `status` take any number of job
 ids. `--host` is only needed when gpuc cannot find a job itself.
 
+`requeue` makes a new job with a new id. It reads the original spec from S3,
+so it needs `s3_bucket` set when the job was submitted, but the code is synced
+again from the directory you run it in, and the secrets are read from your
+shell again. It goes to the host the job ran on unless `--host` names another.
+
 **How a job is stopped.** Cancel, preempt and `max_runtime_min` send the job
 SIGTERM, then SIGKILL 15 seconds later; trap SIGTERM if you want to save
-something. Its outputs are uploaded one last time afterwards. Anything the job
+something. If it had reached `main`, its outputs are uploaded one last time
+afterwards. Anything the job
 started (dataloader workers, servers) is stopped with it, except that on a
 host without systemd user sessions (RunPod included) a process that
 daemonizes itself can escape.
-
-`gpuc requeue` needs `s3_bucket` set, since it reads the original spec from
-there. It can send the job to a different host (`--host`).
 
 ## Rentals
 
@@ -229,8 +291,9 @@ gpuc host set <name> --idle-min 0    # or: let it finish its queue, then stop
 ```
 
 A pod whose setup was interrupted, or whose gpuc died, will not stop itself.
-`gpuc pods` shows them with no heartbeat; end them with `gpuc host terminate
-<pod-id> --force`.
+`gpuc pods` shows it with no heartbeat, but so does a pod that is registered
+on another of your machines or is still being set up. Once you know which it
+is, `gpuc host terminate <pod-id> --force` ends it.
 
 ## Disk cleanup
 
@@ -264,14 +327,18 @@ ones you don't know. Exit codes:
 | 2 | bad usage |
 | 3 | gpuc's local state is unreadable, so the answer is unknown |
 | 4 | no such job or host |
+| 130 | interrupted with Ctrl-C |
 
 A command reports everything it can: one unreachable host or bad job id is
 reported, the rest carry on, and the exit code is non-zero.
 
 ```sh
 id=$(gpuc submit job.yaml --host gpubox --json | jq -r .job_id)
-gpuc wait "$id" || echo "failed"
+gpuc wait "$id" || gpuc logs "$id" -n 50
 ```
+
+Use `gpuc wait` rather than a loop around `gpuc status`: it is that loop, and
+it keeps going through a host that is briefly unreachable.
 
 ## When a job fails
 

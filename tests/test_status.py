@@ -144,7 +144,7 @@ def test_the_idle_line_survives_gpu_and_pod_lines() -> None:
 def test_render_shows_the_host_line_queue_running_and_recent() -> None:
     text = render(view())
     assert "host gpubox [ssh]  gpus 1/2 free" in text
-    assert "  dispatcher 2s ago" in text
+    assert "  dispatcher up, heartbeat 2s ago" in text
     assert "running train (j-running) phase=main" in text
     assert "util 90%" in text
     assert "queued  next (j-queued) prio=10" in text

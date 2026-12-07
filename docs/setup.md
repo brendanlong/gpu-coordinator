@@ -13,7 +13,9 @@ uv tool install "git+https://github.com/brendanlong/gpu-coordinator@main"
 gpuc version
 ```
 
-`gpuc skill --install` drops the agent guide into the current project.
+`gpuc --help` lists the commands. `gpuc skill` prints a guide for AI agents,
+and `gpuc skill --install` writes it into the current project as a Claude Code
+skill.
 
 ## Add a host
 
@@ -22,8 +24,11 @@ There are three kinds of host. Pick whichever you have.
 ### This machine
 
 ```sh
-gpuc host add local
+gpuc host add local     # the name is yours to choose
+gpuc host list          # what is registered, with each host's cards
 ```
+
+The host gets every card nvidia-smi reports unless `--gpus` says otherwise.
 
 ### A machine you reach over SSH
 
@@ -37,20 +42,23 @@ gpuc host add gpubox --ssh me@gpubox
 `host add` records the address, writes the host's config, and bootstraps it:
 installs uv, Python and gpuc under your home directory there and checks the
 driver, disk, and downloads from GitHub, PyPI and Hugging Face. A host already
-on this build is not bootstrapped again. If the bootstrap fails the host stays
-registered; fix what it names and run `gpuc host bootstrap gpubox`. A host
-that cannot reach one of those on purpose is checked against URLs it can:
-`--health-args "--download-url URL1 --download-url URL2"`, on every
-`host add` and `host bootstrap` of it.
+on this build is not bootstrapped again.
 
-Adding a host that was already set up from another of your machines adopts its
-config and queue as they are, and brings it to this machine's gpuc build. Give the same `--persistent-root` or `--gpuc-home` the first machine
-used, if any (`gpuc host list --json` there), or you will get a second, empty
-queue.
-
-gpuc does not read `~/.ssh/config`: give the real `user@hostname`, `--port`
-if it is not 22, and `ssh_key` in the [config file](#configuration) if your
-default key is not the one that gets in.
+- **gpuc does not read `~/.ssh/config`.** Give the real `user@hostname`,
+  `--port` if it is not 22, and `ssh_key` in the
+  [config file](#configuration) if your default key is not the one that gets
+  in.
+- **If the bootstrap fails** the host stays registered. Fix what it names and
+  run `gpuc host bootstrap gpubox`. `gpuc host probe gpubox` shows what the
+  host has without changing it.
+- **A host that cannot reach GitHub, PyPI or Hugging Face on purpose** is
+  checked against URLs it can reach:
+  `--health-args "--download-url URL1 --download-url URL2"`, on every
+  `host add` and `host bootstrap` of it.
+- **A host already set up from another of your machines** is adopted with its
+  config and queue as they are, and brought to this machine's gpuc build. Give
+  the same `--persistent-root` or `--gpuc-home` the first machine used, if any
+  (`gpuc host list --json` there), or you will get a second, empty queue.
 
 **On a box you share with other people**, say which cards are yours. By
 default a host uses every card it has.
@@ -58,7 +66,7 @@ default a host uses every card it has.
 ```sh
 gpuc host add gpubox --ssh me@gpubox --gpus 2,3               # only cards 2 and 3
 gpuc host set gpubox --shared-gpus 4,5                        # may borrow 4 and 5 when idle
-gpuc host probe gpubox --all-gpus                             # what the box has
+gpuc host probe gpubox --all-gpus                             # what the box has, once it is added
 ```
 
 Cards can be named by nvidia-smi index or UUID. Shared cards are only used by
@@ -75,20 +83,24 @@ gpuc host rent --provider runpod --gpu A40 --max-price 0.60
 gpuc submit job.yaml --host <the name it printed>
 ```
 
-Your `ssh_key`'s public half is added to the RunPod account the first time,
-and to each Vast instance as it is rented. A Vast team's API key (made in the
-team's context) rents on the team's credit, and only that key can see or end
-the team's instances: every machine and shell driving them needs the same
-`VAST_API_KEY`. Under another key, `status` reports such a host with an error
-saying so and `host terminate` refuses it.
-Vast.ai is cheaper and its machines vary more. Choosing GPUs, the floors that
-keep slow Vast machines out, renting more than one and ending a pod early are
-in [usage.md](usage.md#rentals).
+The pod bills from the moment it is rented, so have the job ready to submit.
+`gpuc host quote` with the same flags shows what it would cost and rents
+nothing, `gpuc pods` lists what is billing, and `gpuc host terminate <name>`
+ends one now. Choosing GPUs, the floors that keep slow Vast machines out, and
+renting more than one are in [usage.md](usage.md#rentals). Vast.ai is cheaper
+and its machines vary more.
 
-To drive a pod that another of your machines rented: `gpuc pods` lists them,
-and `gpuc host add <name> --pod <pod-id>` adopts one. Adopting a Vast instance
-adds this machine's key to it first; a RunPod pod takes only the keys the
-account had when it started, so add yours there before renting.
+- **SSH keys.** Your `ssh_key`'s public half is added to the RunPod account
+  the first time, and to each Vast instance as it is rented.
+- **Use the same API key everywhere.** Only the key a pod was rented with can
+  see or end it. A Vast team's API key (made in the team's context) rents on
+  the team's credit, and every machine and shell driving those instances
+  needs that same `VAST_API_KEY`. Under another key, `status` reports such a
+  host with an error saying so and `host terminate` refuses it.
+- **Driving a pod another of your machines rented.** `gpuc pods` lists them,
+  and `gpuc host add <name> --pod <pod-id>` adopts one. Adopting a Vast
+  instance adds this machine's key to it first; a RunPod pod takes only the
+  keys the account had when it started, so add yours there before renting.
 
 ## Configuration
 
@@ -139,17 +151,20 @@ needs permission to make them, once:
 }
 ```
 
-These must be the IAM user's long-term keys, not temporary ones from SSO or a
-role, and the temporary keys can do no more than the user can, so an IAM user
-that can only reach your buckets keeps them that way. A rental you trust with
-your own keys, for a job that reads other data from S3 with them, say, is
-rented with `gpuc host rent --trusted`, or adopted with `gpuc host add <name>
---pod <id> --trusted`; each machine decides this for itself, and a rental is
-untrusted unless it says so. Re-adding a host keeps what was decided unless
-`--trusted` or `--untrusted` says otherwise. Every machine that drives an
-untrusted rental needs the same `s3_bucket`: its keys only reach the mirror
-location that bucket gives it. Buckets encrypted with your own
-KMS key need a trusted host.
+- **Your own keys must be the IAM user's long-term keys**, not temporary ones
+  from SSO or a role. The temporary keys can do no more than the user can, so
+  an IAM user that can only reach your buckets keeps them that way.
+- **A job on a rental that reads other data from S3**, or may still be
+  uploading 36 hours after it was submitted (time in the queue counts), or
+  uses a bucket encrypted with your own KMS key, needs a rental you
+  trust with your own keys: `gpuc host rent --trusted`, or
+  `gpuc host add <name> --pod <id> --trusted` for one already rented.
+- **Each machine decides trust for itself**, and a rental is untrusted unless
+  that machine said otherwise. Re-adding a host keeps what was decided unless
+  `--trusted` or `--untrusted` changes it. `gpuc host list` marks untrusted
+  hosts.
+- **Every machine that drives an untrusted rental needs the same
+  `s3_bucket`**: its keys only reach the mirror location that bucket gives it.
 
 ## The web dashboard
 

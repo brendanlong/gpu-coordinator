@@ -715,8 +715,8 @@ def submit_spec(
     s3 = s3 if s3 is not None else S3Index.from_settings(settings)
     if s3 is None:
         notes.append(
-            "s3_bucket is unset, so the spec was not mirrored and `gpuc requeue` "
-            "will need --host with the workdir present locally"
+            "s3_bucket is unset, so the spec was not mirrored and `gpuc requeue` cannot "
+            "resubmit this job; submit the job file again instead"
         )
     else:
         try:

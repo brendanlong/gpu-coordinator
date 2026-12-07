@@ -2,8 +2,10 @@
 
 ## `cli.gif`, `cli.cast`
 
-A real session against a real host: this machine, with a GPU. From a clean
-checkout (commit first; see `record_cli.sh` for why):
+A real session against a real host: this machine, with a GPU, or one reached
+over ssh (`GPUC_DEMO_SSH=user@host`, `GPUC_DEMO_PORT`), whose gpuc home is then
+`~/gpuc-demo` there. From a clean checkout (commit first; see `record_cli.sh`
+for why):
 
 ```sh
 docs/media/setup_demo.sh     # builds $GPUC_DEMO, default ~/gpuc-demo, and seeds one finished job
