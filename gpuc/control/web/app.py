@@ -61,6 +61,7 @@ STATIC_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
 }
 
 
@@ -176,8 +177,7 @@ class Dashboard:
             ("GET", re.compile(r"^/login$"), Dashboard.login_form, False),
             ("POST", re.compile(r"^/login$"), Dashboard.login, False),
             ("POST", re.compile(r"^/logout$"), Dashboard.logout, True),
-            ("GET", re.compile(r"^/static/([a-z]+\.(?:js|css))$"), Dashboard.static, False),
-            ("GET", re.compile(r"^/favicon\.ico$"), Dashboard.no_icon, False),
+            ("GET", re.compile(r"^/static/([a-z]+\.(?:js|css|svg))$"), Dashboard.static, False),
             ("GET", re.compile(r"^/api/status$"), Dashboard.api_status, True),
             ("GET", re.compile(r"^/api/hosts$"), Dashboard.api_hosts, True),
             ("GET", re.compile(r"^/api/config$"), Dashboard.api_config, True),
@@ -235,10 +235,6 @@ class Dashboard:
         except FileNotFoundError:
             return Response(HTTPStatus.NOT_FOUND, b"not found\n")
         return Response(HTTPStatus.OK, body, STATIC_TYPES[suffix])
-
-    def no_icon(self, request: Request) -> Response:
-        """Browsers ask for one unprompted; an empty answer keeps the console clean."""
-        return Response(HTTPStatus.NO_CONTENT)
 
     def login_form(self, request: Request) -> Response:
         if self.sessions.check(request.session_token):

@@ -11,6 +11,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -21,6 +22,7 @@ from gpuc.control.config import HostCache, HostEntry, Rental
 from gpuc.control.gpuinfo import GpuInfo
 from gpuc.control.providers.base import Pod
 from gpuc.control.status import CardView, HostState, HostView, JobView
+from gpuc.control.web.app import STATIC_TYPES
 
 NOW = datetime.now(UTC)
 
@@ -309,8 +311,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(static("index.html"), "text/html; charset=utf-8")
         if path.startswith("/static/"):
             name = path.rsplit("/", 1)[-1]
-            kind = "text/javascript" if name.endswith(".js") else "text/css"
-            return self.send(static(name), f"{kind}; charset=utf-8")
+            return self.send(static(name), STATIC_TYPES[Path(name).suffix])
         if path in ROUTES_JSON:
             return self.send(json.dumps(ROUTES_JSON[path]()).encode(), "application/json")
         if path.startswith("/api/jobs/") and path.endswith("/logs"):

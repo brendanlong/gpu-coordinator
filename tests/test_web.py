@@ -10,6 +10,7 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import re
 import sys
 import threading
 from pathlib import Path
@@ -273,6 +274,20 @@ def test_login_sets_a_cookie_that_opens_the_page_and_the_api(client: Client) -> 
     assert status == 200
     assert document["settings"]["disk_gb"] == 50
     assert "config_file" in document
+
+
+@pytest.mark.parametrize("page", ["/", "/login"])
+def test_each_page_names_an_icon_the_server_has_without_a_session(
+    client: Client, page: str
+) -> None:
+    if page == "/":
+        client.login()
+    _, _, body = client.get(page)
+    match = re.search(rb'<link rel="icon"[^>]* href="([^"]+)"', body)
+    assert match is not None
+    client.cookies.clear()
+    status, headers, _ = client.get(match.group(1).decode())
+    assert status == 200 and headers["content-type"] == "image/svg+xml"
 
 
 def test_logout_ends_the_session(logged_in: Client) -> None:
