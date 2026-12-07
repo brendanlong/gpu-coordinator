@@ -28,7 +28,7 @@ it is written; and a last gpuc status has the running job at 100% utilization
 and 27% done.](docs/media/cli.gif)
 
 The same recording as text, to copy from:
-[asciinema.org/a/8PP1oe2TtjHESE0I](https://asciinema.org/a/8PP1oe2TtjHESE0I).
+[asciinema.org/a/3bETlDzct33gdewq](https://asciinema.org/a/3bETlDzct33gdewq).
 
 ## Quick start
 
