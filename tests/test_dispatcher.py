@@ -31,7 +31,7 @@ from gpuc.host import dispatcher as host_dispatcher
 from gpuc.host import procs as procinfo
 from gpuc.host.dispatcher import Dispatcher, DispatcherDeps
 from gpuc.host.jobs import HostConfig, Outcome
-from tests.conftest import FAKE_GPUS, fake_smi, make_job, make_spec
+from tests.conftest import FAKE_GPUS, OUTPUT, fake_smi, make_job, make_spec
 from tests.test_runner import deps as runner_deps
 
 
@@ -733,6 +733,24 @@ def test_an_orphan_from_a_previous_boot_is_queued_again_and_nothing_of_it_is_kil
     assert signals == []
     assert dispatcher.free_gpus() == FAKE_GPUS
     assert "the host restarted while this job was running" in paths.log_file(job_id).read_text()
+
+
+def test_a_job_queued_again_after_a_restart_still_has_its_outputs_pending(
+    gpuc_home: Path,
+) -> None:
+    """The attempt's periodic uploads were recorded, but its final sync never
+    ran: whatever it wrote after the last tick is only here."""
+    job_id = queue.enqueue(make_spec(gpus=1, outputs=[OUTPUT]))
+    (paths.workdir(job_id) / "results").mkdir()
+    (paths.workdir(job_id) / "results" / "model.pt").write_text("weights")
+    jobs.record_upload(job_id, f"s3://bucket/exp/{job_id}", "results", ok_at=jobs.utc_now())
+    ran_before_a_restart(job_id, ran=True)
+    dispatcher, _ = make_dispatcher()
+    dispatcher.adopt_orphans()
+    state = jobs.read_state(job_id)
+    assert state.status == "queued"
+    assert [u.to for u in state.output_uploads()] == [f"s3://bucket/exp/{job_id}"]
+    assert cleanup.outputs_pending(job_id, jobs.read_spec(job_id), state) is not None
 
 
 def test_a_job_queued_again_after_a_restart_is_launched_at_its_new_attempt(
