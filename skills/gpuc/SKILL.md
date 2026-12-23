@@ -275,7 +275,7 @@ gpuc is running there again.
 | flag | meaning |
 | --- | --- |
 | `UPLOAD FAILING` | a running job's output is not reaching its destination, usually an `outputs:` path that does not exist yet. Check before the job runs for hours |
-| `outputs not uploaded` | a finished job's results are still only on that host |
+| `outputs not uploaded` | a finished job's results are still only on that host; its dispatcher keeps retrying the upload |
 | `OUTPUTS LOST` | an ephemeral host gave up on them before terminating, and only re-running the job brings them back |
 
 **A host that cannot be asked** (ssh failed, or the provider says nothing can

@@ -900,8 +900,7 @@ class JobRunner:
         if kept:
             self._log(
                 log,
-                f"{kept}; keeping this job's secrets file so the host's drain can retry "
-                f"the upload before the pod goes away",
+                f"{kept}; keeping this job's secrets file so the dispatcher can retry the upload",
             )
 
     @staticmethod

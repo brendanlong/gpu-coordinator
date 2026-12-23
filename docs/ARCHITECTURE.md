@@ -292,11 +292,21 @@ The rules it holds to:
   none of it, checked and written under the job's lock. The control side
   re-mirrors the spec's copy of every field it changed; a mirror it cannot
   write is a warning.
+- **Pending outputs are uploaded by the dispatcher**, the one path after the
+  attempt that produced them: a finished job whose `outputs_pending` says so
+  (a failed final sync, a runner that died, a queued job cancelled holding an
+  earlier attempt's outputs) is uploaded beside the loop, one job at a time,
+  with the job's own environment and secrets, and retried with a doubling
+  wait. A queued job is left to its next attempt. A persistent host's
+  dispatcher waits for an upload in flight before it exits, but not for a
+  retry; the next dispatcher tries first thing.
 - **Idle terminate** (only with `config.provider` set): no running jobs and an
-  empty queue for `idle_minutes` -> `draining`, retry unconfirmed outputs,
-  mirror every job's state and log, then `terminate.self_terminate()`. Only a
-  failed *terminate* stops the shutdown: remove `draining`, keep dispatching,
-  retry every 10 minutes.
+  empty queue for `idle_minutes` -> `draining`, every pending upload retried
+  at once, and the passes wait until none is pending or `DRAIN_BUDGET_S` is
+  spent, never blocking the loop. What is still pending is marked
+  `outputs_lost`; then every job's state and log are mirrored and
+  `terminate.self_terminate()` is called. Only a failed *terminate* stops the
+  shutdown: remove `draining`, keep dispatching, retry every 10 minutes.
   The idle clock is held in memory only, so `status` derives its
   `idle_for_s` instead: time since the later of the last job's `ended_at`
   and the dispatcher lock's mtime (written only when a dispatcher takes the
@@ -366,13 +376,14 @@ The order is the contract; each step is in `runner.py`.
 9. The write that ends the attempt, as the last act: `jobs.finish` with the
    outcome, or `queue.next_attempt` for a preempt. Then the state once more to
    the mirror. Then the secrets file goes, unless the job is `queued` again or
-   an ephemeral host still has its outputs pending for the drain. The runner
+   its outputs are still pending, for the dispatcher to retry. The runner
    exits with the job's code.
 
 The secrets file goes with **every** terminal write, not only the runner's: a
 queued job cancelled, a job the dispatcher failed or marked `runner-died`
-loses it in the same act (`cleanup.settle_secrets`), with the one drain
-exception above.
+loses it in the same act (`cleanup.settle_secrets`), unless its outputs are
+pending; then it goes with the dispatcher's upload that confirms them, or with
+the job dir.
 
 ## Job length estimates
 
@@ -458,7 +469,7 @@ removing it removes both (`cleanup.has_checkout`, `cleanup.remove_workdir`). Wha
   workdir. A job dir with kept outputs is purged only when forced.
 - **One question about outputs**: `cleanup.outputs_pending(job, spec, state)`,
   the reason a job's outputs are only on this host, or None. It is what the
-  drain retries, what keeps a job's secrets file for that drain, what `purge`
+  dispatcher uploads, what keeps a job's secrets file for it, what `purge`
   and the automatic sweep refuse over, and what `status` flags. Nothing is
   pending for a job with no `outputs:`, whose `main` never started (`ran`),
   with every destination's last upload recorded, with its workdir gone, or
@@ -484,9 +495,6 @@ removing it removes both (`cleanup.has_checkout`, `cleanup.remove_workdir`). Wha
   workdir sweep at the shorter of the two horizons that are set.
   `workdir_days` defaults to `cleanup.DEFAULT_WORKDIR_DAYS` only in the first
   config `config.first_config` builds, never on the `HostConfig` field.
-- An ephemeral host's drain retries unconfirmed outputs
-  (`OUTPUT_RETRY_ATTEMPTS`, a minute apart), then records `outputs_lost` and
-  terminates anyway.
 - `workdir_bytes` is measured **once**, by the runner as the job ends, and read
   back by `status`. A job with no figure is walked by the first `status` that
   finds its workdir, within `cleanup.MEASURING_BUDGET_S` per call, and reports

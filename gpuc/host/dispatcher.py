@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import functools
 import json
 import os
 import signal
@@ -79,9 +80,19 @@ cards and the jobs that need some are failed. A pass it times out on says
 nothing about the cards, and one slow call should not empty the queue; one
 that never answers is a broken driver, and holding jobs for it is a rental that
 never idles out (#69)."""
-OUTPUT_RETRY_ATTEMPTS = 3
 OUTPUT_RETRY_INTERVAL_S = 60.0
-OUTPUT_RETRY_BUDGET_S = 300.0
+"""How often the dispatcher looks for finished jobs whose outputs are only on
+this host, and how long it waits before retrying one whose upload failed.
+Each further failure doubles the wait, up to `OUTPUT_RETRY_MAX_INTERVAL_S`:
+credentials that are wrong on a persistent host stay wrong until somebody
+fixes them, and an `aws` call a minute per job for days is a log nobody can
+read."""
+OUTPUT_RETRY_MAX_INTERVAL_S = 3600.0
+DRAIN_BUDGET_S = 300.0
+"""How long a draining rental waits for its pending uploads before it marks
+them `outputs_lost` and terminates anyway. Uploads have been retried since
+each job ended, so this is the last few tries, not the first: a pod that
+cannot reach its bucket is billing while it waits."""
 
 
 def log_line(message: str, now: datetime | None = None) -> None:
@@ -509,6 +520,14 @@ def default_spawn_runner(
     )
 
 
+def in_daemon_thread(work: Callable[[], None]) -> None:
+    """Run `work` beside the loop. A daemon, so a dispatcher that exits --
+    replaced, upgraded, terminating -- never waits on an upload: the record of
+    an upload is written only once it succeeds, and the next dispatcher
+    retries one that was cut short."""
+    threading.Thread(target=work, name="gpuc-upload", daemon=True).start()
+
+
 def spawn_detached_dispatcher() -> int:
     """Start a dispatcher that outlives this process (and any SSH session).
 
@@ -533,6 +552,7 @@ class DispatcherDeps:
     utcnow: Callable[[], datetime] = lambda: datetime.now(UTC)
     sleep: Callable[[float], None] = time.sleep
     kill_grace_s: float = KILL_GRACE_S
+    in_background: Callable[[Callable[[], None]], None] = in_daemon_thread
 
 
 @dataclass
@@ -570,11 +590,33 @@ class _Running:
 
 
 @dataclass
+class _Upload:
+    """The one output upload in flight, run by `in_background`."""
+
+    job_id: str
+    done: threading.Event = field(default_factory=threading.Event)
+    error: str | None = None
+
+
+@dataclass
+class _Retry:
+    due: float
+    interval: float
+
+
+@dataclass
 class Dispatcher:
     deps: DispatcherDeps = field(default_factory=DispatcherDeps)
     running: dict[str, _Running] = field(default_factory=dict)
     _queue_empty_since: float | None = None
     _terminate_retry_at: float | None = None
+    _drain_until: float | None = None
+    """When a draining host stops waiting for its uploads; None while it is
+    not draining."""
+    _upload: _Upload | None = None
+    _next_output_scan: float = 0.0
+    _output_retry: dict[str, _Retry] = field(default_factory=dict)
+    """When each job whose upload failed is tried again."""
     _last_reclaim_at: float | None = None
     _last_incoming_sweep_at: float | None = None
     instance: str = field(default_factory=owner.instance)
@@ -678,7 +720,7 @@ class Dispatcher:
         would have deleted the file, and it is gone or never was."""
         kept = cleanup.settle_secrets(job_id, state)
         if kept:
-            self.log(f"job {job_id}: {kept}; keeping its secrets file for the drain")
+            self.log(f"job {job_id}: {kept}; keeping its secrets file to retry the upload")
 
     # -- startup ---------------------------------------------------------
     def adopt_orphans(self) -> None:
@@ -763,8 +805,8 @@ class Dispatcher:
         try:
             # `ran=False` here is not a claim that main never started: `finish`
             # keeps the `ran` the runner wrote as main began, and a runner that
-            # died in setup on a pod must not have the checkout's files under
-            # `outputs:` counted as pending and uploaded by the drain.
+            # died in setup must not have the checkout's files under
+            # `outputs:` counted as pending and uploaded.
             written = jobs.finish(
                 job_id,
                 Outcome("failed", "runner-died", ran=False),
@@ -789,6 +831,8 @@ class Dispatcher:
             self._stop_sent.pop(job_id, None)
             self._stop_escalated.discard(job_id)
             self._settle(job_id, entry)
+            # Its final upload may have failed, or never run.
+            self._next_output_scan = 0.0
 
     def _settle(self, job_id: str, entry: _Running) -> None:
         """What became of a job whose runner is gone.
@@ -1311,31 +1355,76 @@ class Dispatcher:
 
     # -- terminate ------------------------------------------------------
     def maybe_terminate(self) -> None:
+        """Idle for `idle_minutes`, start draining; once drained, terminate.
+
+        Never blocks the loop: a drain is a deadline the passes check, while
+        the uploads it waits for run beside them (`upload_pending_outputs`).
+        """
         config = self.config
         if not config.ephemeral:
             return
         now = self.deps.monotonic()
+        if self._drain_until is not None:
+            self._finish_drain(now, self._drain_until)
+            return
         if self._terminate_retry_at is not None and now < self._terminate_retry_at:
             return
-        if self.running:
-            self._queue_empty_since = None
-            return
-        if self.queued():
+        if self.running or self.queued():
             self._queue_empty_since = None
             return
         if self._queue_empty_since is None:
             self._queue_empty_since = now
         idle_s = now - self._queue_empty_since
         if idle_s >= config.idle_minutes * 60.0:
-            self.drain_and_terminate(f"idle for {idle_s / 60.0:.1f} min")
+            self._start_drain(f"idle for {idle_s / 60.0:.1f} min", now)
 
-    def drain_and_terminate(self, why: str) -> bool:
+    def _start_drain(self, why: str, now: float) -> None:
+        """Stop taking work, and retry every pending upload at once rather
+        than when its backoff says: this is the last chance they get."""
+        if self._stand_down_if_replaced():
+            return
+        self.log(f"draining: {why}")
+        jobs.atomic_write_text(paths.draining_file(), f"{why}\n")
+        self._drain_until = now + DRAIN_BUDGET_S
+        self._output_retry.clear()
+        self._next_output_scan = 0.0
+        self.upload_pending_outputs()
+        self._finish_drain(now, self._drain_until)
+
+    def _finish_drain(self, now: float, deadline: float) -> None:
+        """Terminate once nothing is left to upload, or once the drain's
+        budget is spent, marking what is still pending `outputs_lost`.
+
+        An upload still in flight at the deadline is abandoned with the pod:
+        an upload that never finishes would otherwise bill forever.
+        """
+        out_of_time = now >= deadline
+        if self._upload is not None and not out_of_time:
+            return
+        pending = self.unconfirmed_output_jobs()
+        if pending and not out_of_time:
+            return
+        for job_id in pending:
+            error = self._output_retry_error(job_id)
+            self.log(f"drain: job {job_id} OUTPUTS LOST: {error}")
+            with contextlib.suppress(RuntimeError, OSError, KeyError):
+                jobs.update_state(job_id, outputs_lost=True)
+        self._drain_until = None
+        self.terminate_now()
+
+    def _output_retry_error(self, job_id: str) -> str:
+        with contextlib.suppress(RuntimeError, OSError):
+            errors = jobs.read_state(job_id).upload_errors()
+            if errors:
+                return errors[-1]
+        return "outputs were never confirmed uploaded"
+
+    def terminate_now(self) -> bool:
+        """Mirror every job and end this rental. Only a failed *terminate*
+        stops it: the host goes back to dispatching and tries again later."""
         if self._stand_down_if_replaced():
             return False
         config = self.config
-        self.log(f"draining: {why}")
-        jobs.atomic_write_text(paths.draining_file(), f"{why}\n")
-        self._guard(lambda: self.retry_unconfirmed_outputs(config), "drain: output retry")
         # Mirroring state is best-effort, and terminating is not: a bucket we
         # cannot reach is not a reason to keep a paid pod alive. Treated as a
         # terminate failure it kept the host up, retrying every ten minutes
@@ -1379,13 +1468,14 @@ class Dispatcher:
         if errors:
             raise sync.SyncError("; ".join(errors))
 
-    # -- outputs the pod would otherwise take with it --------------------
+    # -- outputs still only on this host ----------------------------------
     def unconfirmed_output_jobs(self) -> list[str]:
-        """Jobs whose `outputs:` are still only on this host.
+        """Finished jobs whose `outputs:` are still only on this host.
 
-        Every job that is not running -- a running job's files are its
-        runner's, and `queued` is what a preempted job is while still holding
-        the outputs the stopped attempt produced.
+        Not a running job, whose files are its runner's, nor a queued one: a
+        preempted job is queued holding what its stopped attempt produced,
+        and its next attempt uploads them along with everything else. An
+        upload from here would race that attempt rewriting the same files.
         """
         pending: list[str] = []
         for job_id in jobs.list_job_ids():
@@ -1394,67 +1484,109 @@ class Dispatcher:
                 spec = jobs.read_spec(job_id)
             except (RuntimeError, ValueError):
                 continue
-            if state.status == "running":
-                continue
-            if cleanup.outputs_pending(job_id, spec, state):
+            if state.finished and cleanup.outputs_pending(job_id, spec, state):
                 pending.append(job_id)
         return pending
 
-    def retry_unconfirmed_outputs(self, config: jobs.HostConfig) -> None:
-        """One last attempt to upload what a terminating host is still holding.
+    def upload_pending_outputs(self) -> None:
+        """Upload the outputs of every finished job that still has them only
+        here, one job at a time and beside the loop, retrying failures.
 
-        Bounded on purpose: three tries a minute apart, five minutes in total.
-        A pod that cannot reach S3 now is billing while it tries -- so a job
-        whose outputs still will not go up is marked `outputs_lost` and the
-        host terminates anyway.
+        The one way outputs reach their destination after the attempt that
+        produced them: a runner whose final upload failed, a runner that died,
+        a queued job cancelled with an earlier attempt's outputs. A rental's
+        drain only waits for this. Looked for every `OUTPUT_RETRY_INTERVAL_S`,
+        and at once after an upload finishes or a runner dies.
         """
-        pending = self.unconfirmed_output_jobs()
-        if not pending:
+        upload = self._upload
+        if upload is not None:
+            if not upload.done.is_set():
+                return
+            self._upload = None
+            self._upload_finished(upload)
+        now = self.deps.monotonic()
+        if now < self._next_output_scan:
             return
-        self.log(f"drain: {len(pending)} job(s) have unconfirmed outputs; retrying")
-        deadline = self.deps.monotonic() + OUTPUT_RETRY_BUDGET_S
-        last_error: dict[str, str] = {}
-        for attempt in range(1, OUTPUT_RETRY_ATTEMPTS + 1):
-            for job_id in list(pending):
-                try:
-                    # Bounded by what is left of the budget: an upload with no
-                    # timeout at all can hang on a half-open socket for hours,
-                    # and every one of them is billed.
-                    self._upload_outputs(job_id, config, max(1.0, deadline - self.deps.monotonic()))
-                except (sync.SyncError, RuntimeError, OSError) as exc:
-                    last_error[job_id] = str(exc)
-                    continue
-                pending.remove(job_id)
-                with contextlib.suppress(RuntimeError, OSError, KeyError):
-                    jobs.update_state(job_id, outputs_lost=False)
-                self.log(f"drain: job {job_id} outputs uploaded on attempt {attempt}")
-            if not pending or attempt == OUTPUT_RETRY_ATTEMPTS:
-                break
-            remaining = deadline - self.deps.monotonic()
-            if remaining <= 0:
-                break
-            self.deps.sleep(min(OUTPUT_RETRY_INTERVAL_S, remaining))
-        for job_id in pending:
-            error = last_error.get(job_id, "outputs were never confirmed uploaded")
-            self.log(f"drain: job {job_id} OUTPUTS LOST: {error}")
-            with contextlib.suppress(RuntimeError, OSError, KeyError):
-                jobs.update_state(job_id, outputs_lost=True)
+        self._next_output_scan = now + OUTPUT_RETRY_INTERVAL_S
+        config = self.config
+        for job_id in self.unconfirmed_output_jobs():
+            retry = self._output_retry.get(job_id)
+            if retry is not None and now < retry.due:
+                continue
+            started = _Upload(job_id)
+            self._upload = started
+            self.deps.in_background(functools.partial(self._upload_outputs, started, config))
+            if started.done.is_set():
+                # Already over: collect it now rather than a pass later.
+                self._upload = None
+                self._upload_finished(started)
+                continue
+            return
 
-    def _upload_outputs(self, job_id: str, config: jobs.HostConfig, timeout: float) -> None:
-        spec = jobs.read_spec(job_id)
-        # As the runner's own uploads were made: the secrets file is there if
-        # the runner left it, which it does exactly for this case on an
-        # ephemeral host.
-        env = jobs.job_env(spec, config.apply_env(dict(os.environ)))
-        sync.sync_outputs(
-            spec.outputs,
-            paths.workdir(job_id),
-            job_id,
-            min_age_s=0.0,
-            runner=self.deps.command_runner,
-            timeout=timeout,
-            env=env,
-        )
+    def _upload_finished(self, upload: _Upload) -> None:
+        job_id = upload.job_id
+        now = self.deps.monotonic()
+        if upload.error is not None:
+            previous = self._output_retry.get(job_id)
+            interval = (
+                OUTPUT_RETRY_INTERVAL_S
+                if previous is None
+                else min(previous.interval * 2, OUTPUT_RETRY_MAX_INTERVAL_S)
+            )
+            self._output_retry[job_id] = _Retry(now + interval, interval)
+            message = (
+                f"output upload failed ({upload.error}); the dispatcher retries in "
+                f"{interval / 60:.0f} min"
+            )
+            self.log(f"job {job_id}: {message}")
+            queue.note(job_id, message)
+            return
+        self._output_retry.pop(job_id, None)
+        self._next_output_scan = 0.0
+        self.log(f"job {job_id}: outputs uploaded")
+        queue.note(job_id, "outputs uploaded by the dispatcher")
+        with contextlib.suppress(RuntimeError, OSError):
+            self._settle_secrets(job_id, jobs.read_state(job_id))
+
+    def _upload_outputs(self, upload: _Upload, config: jobs.HostConfig) -> None:
+        """Beside the loop: upload, then mirror the state that records it.
+        Anything raised is the upload's failure, never the thread's."""
+        job_id = upload.job_id
+        try:
+            spec = jobs.read_spec(job_id)
+            # As the runner's own uploads were made: the secrets file is kept
+            # for exactly this (`cleanup.settle_secrets`).
+            env = jobs.job_env(spec, config.apply_env(dict(os.environ)))
+            sync.sync_outputs(
+                spec.outputs,
+                paths.workdir(job_id),
+                job_id,
+                min_age_s=0.0,
+                runner=self.deps.command_runner,
+                timeout=None,
+                env=env,
+            )
+            jobs.update_state(job_id, outputs_lost=False)
+        except sync.SyncError as exc:
+            upload.error = str(exc)
+        except Exception as exc:
+            upload.error = f"{exc!r}\n{traceback.format_exc()}"
+        else:
+            self._mirror_after_upload(job_id, config)
+        finally:
+            upload.done.set()
+
+    def _mirror_after_upload(self, job_id: str, config: jobs.HostConfig) -> None:
+        """So the mirror's state says the outputs arrived. Best-effort, as for
+        the runner: the local state is the authority."""
+        try:
+            warning = sync.final_meta_sync(
+                job_id, config.s3_prefix, runner=self.deps.command_runner
+            )
+        except sync.SyncError as exc:
+            warning = f"state not mirrored after its outputs were uploaded: {exc}"
+        if warning:
+            log_line(f"job {job_id}: {warning}")
 
     # -- retention -------------------------------------------------------
     def sweep_stale_incoming(self) -> None:
@@ -1556,6 +1688,7 @@ class Dispatcher:
         self._queued = None
         self.maybe_reclaim()
         self.sweep_stale_incoming()
+        self.upload_pending_outputs()
         self.maybe_terminate()
 
     def _stand_down_if_replaced(self) -> bool:
@@ -1601,7 +1734,15 @@ class Dispatcher:
                     self._requeue_after_restart(job_id)
 
     def idle_and_not_ephemeral(self) -> bool:
-        return not self.running and not self.queued() and not self.config.ephemeral
+        """Time for a persistent host's dispatcher to exit. Not mid-upload,
+        but not waiting out a failed one's retry either: its outputs stay on
+        this host, and the next dispatcher to start tries again first thing."""
+        return (
+            not self.running
+            and not self.queued()
+            and self._upload is None
+            and not self.config.ephemeral
+        )
 
     def run(self, lock: DispatcherLock) -> int:
         lock.start_heartbeat()

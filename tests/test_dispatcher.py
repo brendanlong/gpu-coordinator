@@ -113,6 +113,7 @@ def make_dispatcher(
         command_runner=lambda argv, timeout=None, env=None: sync.CommandResult(argv, 0, ""),
         utcnow=utcnow or (lambda: datetime.now(UTC)),
         kill_grace_s=1.0,
+        in_background=lambda work: work(),
     )
     return Dispatcher(deps=deps), spawned
 
@@ -338,48 +339,6 @@ def test_a_job_the_dispatcher_ends_loses_its_secrets_with_the_write(gpuc_home: P
     dispatcher.run_once()
     assert jobs.read_state(died).reason == "runner-died"
     assert not paths.job_env_file(died).exists()
-
-
-def test_a_dead_runner_on_a_pod_keeps_the_secrets_its_drain_will_upload_with(
-    gpuc_home: Path,
-) -> None:
-    """The drain retries this job's outputs with the job's own credentials,
-    and it is the only thing left that could; the file dies with the pod."""
-    configure_pod()
-    job_id = queue.enqueue(make_spec(gpus=1, outputs=[{"path": "out", "s3": "s3://b/{job_id}"}]))
-    paths.job_env_file(job_id).write_text("AWS_ACCESS_KEY_ID=AKIA\n")
-    dispatcher, spawned = make_dispatcher()
-    dispatcher.run_once()
-    jobs.update_state(job_id, ran=True)
-    (paths.workdir(job_id) / "out").mkdir()
-    (paths.workdir(job_id) / "out" / "late.pt").write_text("x")
-    spawned[job_id].returncode = -9
-    dispatcher.run_once()
-    assert jobs.read_state(job_id).reason == "runner-died"
-    assert paths.job_env_file(job_id).exists()
-    assert "keeping its secrets file for the drain" in paths.dispatcher_log().read_text()
-
-
-def test_a_runner_that_dies_leaves_no_output_confirmed(gpuc_home: Path) -> None:
-    """A periodic tick's success says nothing about what the job wrote after
-    it, and the final upload never ran: the sweep must not take the workdir."""
-    spec = make_spec(gpus=1, outputs=[{"path": "out", "s3": "s3://b/{job_id}"}])
-    job_id = queue.enqueue(spec)
-    dispatcher, spawned = make_dispatcher()
-    dispatcher.run_once()
-    jobs.update_state(job_id, ran=True)  # as the runner writes it when main begins
-    jobs.record_upload(job_id, f"s3://b/{job_id}", "out", ok_at=jobs.utc_now())
-    (paths.workdir(job_id) / "out").mkdir()
-    (paths.workdir(job_id) / "out" / "late.pt").write_text("x")
-    spawned[job_id].returncode = -9
-    dispatcher.run_once()
-    state = jobs.read_state(job_id)
-    assert state.reason == "runner-died"
-    assert not state.outputs_uploaded(jobs.read_spec(job_id))
-    assert (
-        cleanup.outputs_pending(job_id, jobs.read_spec(job_id), state)
-        == "outputs not confirmed uploaded"
-    )
 
 
 def test_a_runner_that_dies_while_preempting_leaves_a_failed_job(gpuc_home: Path) -> None:
@@ -1333,7 +1292,7 @@ def test_a_horizon_never_touches_a_running_job(
     assert reclaimed(job_id).is_dir()
 
 
-# -- the drain's last go at unconfirmed outputs -------------------------------
+# -- outputs still only on this host, and the drain that waits for them --------
 
 
 def job_with_pending_outputs() -> str:
@@ -1349,66 +1308,33 @@ def outputs_uploaded(job_id: str) -> bool:
     return jobs.read_state(job_id).outputs_uploaded(jobs.read_spec(job_id))
 
 
-def test_the_drain_retries_unconfirmed_outputs_and_records_success(
+def outputs_fail(argv: list[str], timeout: float | None = None, env: sync.Env = None):
+    """Every output upload is refused; the mirror's log and state go up."""
+    broken = "s3://bucket/" in " ".join(argv)
+    return sync.CommandResult(argv, 1 if broken else 0, "AccessDenied" if broken else "")
+
+
+def drain(dispatcher: Dispatcher, clock: FakeClock, *, passes: int = 30) -> None:
+    """Run passes a minute apart until the host has asked to be terminated."""
+    for _ in range(passes):
+        dispatcher.run_once()
+        if dispatcher.should_exit:
+            return
+        clock.advance(60.0)
+    raise AssertionError("the drain never terminated")
+
+
+def test_a_dead_runners_outputs_are_uploaded_with_the_jobs_own_credentials(
     gpuc_home: Path, fake_aws: None
 ) -> None:
-    configure_pod(idle_minutes=0.0)
-    job_id = job_with_pending_outputs()
-    dispatcher, _ = make_dispatcher()
-    dispatcher.drain_and_terminate("test")
-    assert outputs_uploaded(job_id)
-    assert jobs.read_state(job_id).outputs_lost is False
-
-
-def test_the_drain_gives_up_after_three_tries_and_marks_the_outputs_lost(
-    gpuc_home: Path, monkeypatch: pytest.MonkeyPatch, fake_aws: None
-) -> None:
-    configure_pod(idle_minutes=0.0)
-    job_id = job_with_pending_outputs()
-    attempts: list[list[str]] = []
-    slept: list[float] = []
-    clock = FakeClock()
-
-    def failing(argv: list[str], timeout: float | None = None, env: sync.Env = None):
-        attempts.append(argv)
-        # The meta upload has to keep working, or the drain aborts before it
-        # can write down that the outputs are gone.
-        ok = "state.json" in " ".join(argv) or "log.txt" in " ".join(argv)
-        return sync.CommandResult(argv, 0 if ok else 1, "" if ok else "AccessDenied")
-
-    dispatcher, _ = make_dispatcher(clock=clock)
-    dispatcher.deps.command_runner = failing
-    dispatcher.deps.sleep = lambda seconds: (slept.append(seconds), clock.advance(seconds))[0]
-    terminated: list[str] = []
-    dispatcher.deps.terminate_call = lambda pod, key: terminated.append(pod) or ""
-    monkeypatch.setenv("RUNPOD_API_KEY", "key")
-    dispatcher.drain_and_terminate("test")
-
-    output_attempts = [a for a in attempts if "s3://bucket/" in " ".join(a)]
-    assert len(output_attempts) == 3
-    assert slept == [60.0, 60.0]
-    state = jobs.read_state(job_id)
-    assert state.outputs_lost is True
-    assert any("AccessDenied" in error for error in state.upload_errors())
-    # The pod still goes away: it is billing, and a bucket we cannot reach is
-    # no reason to keep paying for it.
-    assert terminated == ["pod-1"]
-
-
-def test_the_drain_uploads_with_the_jobs_secrets_and_its_spec_env(
-    gpuc_home: Path, fake_aws: None
-) -> None:
-    """The same environment as the runner's own uploads: a spec `env` that
-    points `aws` at another endpoint must not be dropped on the last try."""
-    configure_pod(idle_minutes=0.0)
+    """The same environment as the runner's own uploads, secrets and spec
+    `env` both; the secrets go once the outputs are up."""
     spec = make_spec(
+        gpus=1,
         outputs=[{"path": "results", "s3": "s3://bucket/{job_id}"}],
         env={"AWS_ENDPOINT_URL": "https://r2.example"},
     )
     job_id = queue.enqueue(spec)
-    jobs.update_state(job_id, status="succeeded", reason="sync", ended_at=jobs.utc_now(), ran=True)
-    (paths.workdir(job_id) / "results").mkdir(parents=True, exist_ok=True)
-    (paths.workdir(job_id) / "results" / "a.txt").write_text("hi\n")
     paths.job_env_file(job_id).write_text("AWS_ACCESS_KEY_ID=AKIA\n")
     uploads: list[dict[str, str]] = []
 
@@ -1418,33 +1344,169 @@ def test_the_drain_uploads_with_the_jobs_secrets_and_its_spec_env(
             uploads.append({k: env.get(k, "") for k in ("AWS_ENDPOINT_URL", "AWS_ACCESS_KEY_ID")})
         return sync.CommandResult(argv, 0, "")
 
-    dispatcher, _ = make_dispatcher()
+    dispatcher, spawned = make_dispatcher()
     dispatcher.deps.command_runner = recording
-    dispatcher.drain_and_terminate("test")
+    dispatcher.run_once()
+    jobs.update_state(job_id, ran=True)
+    (paths.workdir(job_id) / "results").mkdir()
+    (paths.workdir(job_id) / "results" / "late.pt").write_text("x")
+    spawned[job_id].returncode = -9
+    dispatcher.run_once()
+
+    assert jobs.read_state(job_id).reason == "runner-died"
     assert outputs_uploaded(job_id)
     assert uploads == [{"AWS_ENDPOINT_URL": "https://r2.example", "AWS_ACCESS_KEY_ID": "AKIA"}]
+    assert not paths.job_env_file(job_id).exists()
 
 
-def test_giving_up_on_outputs_marks_them_lost_and_changes_nothing_else(
+def test_a_dead_runners_periodic_uploads_vouch_for_nothing(gpuc_home: Path) -> None:
+    """A periodic tick's success says nothing about what the job wrote after
+    it, and the final upload never ran: until an upload from here works, the
+    outputs are pending, and the secrets that upload needs stay -- on a
+    persistent host too."""
+    spec = make_spec(gpus=1, outputs=[{"path": "results", "s3": "s3://bucket/{job_id}"}])
+    job_id = queue.enqueue(spec)
+    paths.job_env_file(job_id).write_text("AWS_ACCESS_KEY_ID=AKIA\n")
+    dispatcher, spawned = make_dispatcher()
+    dispatcher.deps.command_runner = outputs_fail
+    dispatcher.run_once()
+    jobs.update_state(job_id, ran=True)  # as the runner writes it when main begins
+    jobs.record_upload(job_id, f"s3://bucket/{job_id}", "results", ok_at=jobs.utc_now())
+    (paths.workdir(job_id) / "results").mkdir()
+    (paths.workdir(job_id) / "results" / "late.pt").write_text("x")
+    spawned[job_id].returncode = -9
+    dispatcher.run_once()
+
+    state = jobs.read_state(job_id)
+    assert state.reason == "runner-died"
+    assert cleanup.outputs_pending(job_id, spec, state) == "outputs not confirmed uploaded"
+    assert paths.job_env_file(job_id).exists()
+
+
+def test_a_failed_upload_is_retried_less_often_each_time_until_it_works(
+    gpuc_home: Path, fake_aws: None
+) -> None:
+    clock = FakeClock()
+    job_id = job_with_pending_outputs()
+    paths.job_env_file(job_id).write_text("AWS_ACCESS_KEY_ID=AKIA\n")
+    tries: list[float] = []
+    working = False
+
+    def runner(argv: list[str], timeout: float | None = None, env: sync.Env = None):
+        if "s3://bucket/" in " ".join(argv):
+            tries.append(clock())
+            if not working:
+                return sync.CommandResult(argv, 1, "AccessDenied")
+        return sync.CommandResult(argv, 0, "")
+
+    dispatcher, _ = make_dispatcher(clock=clock)
+    dispatcher.deps.command_runner = runner
+    for _ in range(8):
+        dispatcher.upload_pending_outputs()
+        clock.advance(60.0)
+    assert [t - tries[0] for t in tries] == [0.0, 60.0, 180.0, 420.0]
+    assert any("AccessDenied" in e for e in jobs.read_state(job_id).upload_errors())
+    assert paths.job_env_file(job_id).exists()
+    assert "AccessDenied" in paths.log_file(job_id).read_text()
+
+    working = True
+    clock.advance(host_dispatcher.OUTPUT_RETRY_MAX_INTERVAL_S)
+    dispatcher.upload_pending_outputs()
+    state = jobs.read_state(job_id)
+    assert outputs_uploaded(job_id)
+    assert state.upload_errors() == []
+    assert not paths.job_env_file(job_id).exists()
+
+
+def test_a_queued_job_cancelled_with_an_earlier_attempts_outputs_has_them_uploaded(
+    gpuc_home: Path, fake_aws: None
+) -> None:
+    """#179: the preempted attempt's final upload failed, and nothing would
+    try again until the pod's drain."""
+    job_id = job_with_pending_outputs()
+    queue.enqueue(make_spec(priority=1))  # what the preempt is making room for
+    jobs.update_state(job_id, status="running", ended_at=None)
+    queue.preempt(job_id)
+    assert queue.next_attempt(job_id, ran=True) == 2
+    dispatcher, _ = make_dispatcher()
+
+    assert dispatcher.unconfirmed_output_jobs() == [], "its next attempt will upload them"
+    queue.cancel(job_id)
+    dispatcher.upload_pending_outputs()
+
+    assert outputs_uploaded(job_id)
+
+
+def test_a_running_jobs_outputs_are_left_to_its_own_runner(gpuc_home: Path) -> None:
+    job_id = job_with_pending_outputs()
+    jobs.update_state(job_id, status="running", ended_at=None)
+    dispatcher, _ = make_dispatcher()
+    assert dispatcher.unconfirmed_output_jobs() == []
+
+
+def test_a_persistent_dispatcher_stays_up_for_an_upload_in_flight_but_not_its_retries(
+    gpuc_home: Path,
+) -> None:
+    job_id = job_with_pending_outputs()
+    later: list[Callable[[], None]] = []
+    dispatcher, _ = make_dispatcher()
+    dispatcher.deps.in_background = later.append
+    dispatcher.run_once()
+    assert not dispatcher.idle_and_not_ephemeral()
+
+    dispatcher.deps.command_runner = outputs_fail
+    later.pop()()
+    dispatcher.run_once()
+    assert dispatcher.idle_and_not_ephemeral()
+    assert not outputs_uploaded(job_id)
+
+
+def test_a_drain_waits_for_the_upload_in_flight_then_terminates(
     gpuc_home: Path, monkeypatch: pytest.MonkeyPatch, fake_aws: None
 ) -> None:
-    """`outputs_lost` is the drain's whole verdict. The job's outcome is the
-    runner's, and the failure itself is already in the destination's upload
-    record, where `status` reads it from."""
+    monkeypatch.setenv("RUNPOD_API_KEY", "key")
+    configure_pod(idle_minutes=0.0)
+    job_id = job_with_pending_outputs()
+    clock = FakeClock()
+    later: list[Callable[[], None]] = []
+    terminated: list[str] = []
+    dispatcher, _ = make_dispatcher(
+        clock=clock, terminate_call=lambda pod, key: terminated.append(pod) or ""
+    )
+    dispatcher.deps.in_background = later.append
+    dispatcher.run_once()
+    dispatcher.run_once()
+    assert paths.draining_file().exists()
+    assert terminated == []
+
+    later.pop()()
+    dispatcher.run_once()
+    assert outputs_uploaded(job_id)
+    assert terminated == ["pod-1"]
+    assert jobs.read_state(job_id).outputs_lost is False
+
+
+def test_a_drain_gives_up_at_its_budget_marks_the_outputs_lost_and_changes_nothing_else(
+    gpuc_home: Path, monkeypatch: pytest.MonkeyPatch, fake_aws: None
+) -> None:
+    """`outputs_lost` is the drain's whole verdict: the job's outcome is the
+    runner's, and the failure is already in the destination's upload record.
+    The pod still goes: a bucket we cannot reach is no reason to keep paying."""
     monkeypatch.setenv("RUNPOD_API_KEY", "key")
     configure_pod(idle_minutes=0.0)
     job_id = job_with_pending_outputs()
     before = jobs.read_state(job_id).to_dict()
-
-    def outputs_fail(argv: list[str], timeout: float | None = None, env: sync.Env = None):
-        broken = "s3://bucket/" in " ".join(argv)
-        return sync.CommandResult(argv, 1 if broken else 0, "AccessDenied" if broken else "")
-
-    dispatcher, _ = make_dispatcher()
+    clock = FakeClock()
+    terminated: list[str] = []
+    dispatcher, _ = make_dispatcher(
+        clock=clock, terminate_call=lambda pod, key: terminated.append(pod) or ""
+    )
     dispatcher.deps.command_runner = outputs_fail
-    dispatcher.deps.sleep = lambda seconds: None
-    dispatcher.drain_and_terminate("test")
+    start = clock()
+    drain(dispatcher, clock)
 
+    assert terminated == ["pod-1"]
+    assert clock() - start >= host_dispatcher.DRAIN_BUDGET_S
     after = jobs.read_state(job_id)
     assert after.outputs_lost is True
     changed = {k for k, v in after.to_dict().items() if before.get(k) != v}
@@ -1455,21 +1517,29 @@ def test_giving_up_on_outputs_marks_them_lost_and_changes_nothing_else(
         ("results", f"s3://bucket/{job_id}", None)
     ]
     assert output_records[0].error and "AccessDenied" in output_records[0].error
-    assert after.mirrored  # the mirror record is the final meta sync's, not the drain's
+    assert after.mirrored
 
 
-def test_the_drain_records_the_meta_backup_for_every_job(
+def test_the_drain_mirrors_every_job_and_skips_jobs_that_produced_nothing(
     gpuc_home: Path, monkeypatch: pytest.MonkeyPatch, fake_aws: None
 ) -> None:
+    """A job that declared outputs and never wrote them -- one that failed its
+    sync preflight, say -- has nothing to upload, and must not hold the pod."""
     monkeypatch.setenv("RUNPOD_API_KEY", "key")
     configure_pod(idle_minutes=0.0)
-    job_id = queue.enqueue(make_spec())
-    jobs.update_state(job_id, status="succeeded", ended_at=jobs.utc_now())
-    dispatcher, _ = make_dispatcher()
-    dispatcher.drain_and_terminate("test")
-    state = jobs.read_state(job_id)
-    assert state.mirrored
-    assert state.mirror is not None and state.mirror.to == f"s3://b/gpuc/pod/jobs/{job_id}"
+    plain = queue.enqueue(make_spec())
+    jobs.update_state(plain, status="succeeded", ended_at=jobs.utc_now())
+    hopeless = queue.enqueue(make_spec(outputs=[{"path": "results", "s3": "s3://bucket/{job_id}"}]))
+    jobs.update_state(hopeless, status="failed", reason="sync-preflight", exit_code=1)
+    clock = FakeClock()
+    dispatcher, _ = make_dispatcher(clock=clock)
+    dispatcher.run_once()
+
+    assert dispatcher.should_exit
+    for job_id in (plain, hopeless):
+        state = jobs.read_state(job_id)
+        assert state.mirror is not None and state.mirror.to == f"s3://b/gpuc/pod/jobs/{job_id}"
+    assert jobs.read_state(hopeless).outputs_lost is False
 
 
 def test_an_ancient_idle_pod_is_only_ever_stopped_by_its_idle_timer(
@@ -1570,40 +1640,6 @@ def test_a_preempt_the_runner_ignores_is_escalated_and_the_job_still_comes_back(
     dispatcher.run_once()
     assert jobs.read_state(job_id).status == "queued"
     assert jobs.read_state(waiting).status == "running"
-
-
-def test_the_drain_bounds_each_upload_and_skips_jobs_that_produced_nothing(
-    gpuc_home: Path, monkeypatch: pytest.MonkeyPatch, fake_aws: None
-) -> None:
-    """An unbounded upload can hang a billing pod for hours, and a job that
-    declared outputs and never wrote them -- one that failed its sync
-    preflight, say -- has nothing to retry; three tries would only burn the
-    budget the jobs with real outputs need."""
-    monkeypatch.setenv("RUNPOD_API_KEY", "key")
-    configure_pod(idle_minutes=0.0)
-    pending = job_with_pending_outputs()
-    hopeless = queue.enqueue(make_spec(outputs=[{"path": "results", "s3": "s3://bucket/{job_id}"}]))
-    jobs.update_state(hopeless, status="failed", reason="sync-preflight", exit_code=1)
-
-    calls: list[tuple[list[str], float | None]] = []
-
-    def record(argv: list[str], timeout: float | None = None, env: sync.Env = None):
-        calls.append((argv, timeout))
-        return sync.CommandResult(argv, 0, "")
-
-    dispatcher, _ = make_dispatcher()
-    dispatcher.deps.command_runner = record
-    dispatcher.drain_and_terminate("test")
-
-    uploads = [(argv, timeout) for argv, timeout in calls if "s3://bucket/" in " ".join(argv)]
-    assert uploads, "the pending job's outputs should have been retried"
-    assert all(
-        timeout is not None and 0 < timeout <= host_dispatcher.OUTPUT_RETRY_BUDGET_S
-        for _argv, timeout in uploads
-    )
-    assert not any(hopeless in " ".join(argv) for argv, _timeout in uploads)
-    assert outputs_uploaded(pending)
-    assert jobs.read_state(hopeless).outputs_lost is False
 
 
 # -- a host may own its share of a box by nvidia-smi index ---------------------
@@ -1814,32 +1850,6 @@ def test_a_preempted_job_still_finalizing_is_adopted_and_nothing_is_launched_int
     assert dispatcher.free_gpus() == [FAKE_GPUS[1]]
     dispatcher.run_once()
     assert spawned == {}
-
-
-def test_a_job_queued_again_after_a_preempt_still_counts_as_holding_outputs(
-    gpuc_home: Path, fake_aws: None
-) -> None:
-    """The stopped attempt's results are still in that workdir, and the drain
-    is the last thing that will ever look at them. Filtering the retry list on
-    `finished` alone hid them the moment the job went back in the queue."""
-    configure_pod(idle_minutes=0.0)
-    job_id = job_with_pending_outputs()
-    queue.enqueue(make_spec(priority=1))  # what the preempt is making room for
-    jobs.update_state(job_id, status="running", ended_at=None)
-    queue.preempt(job_id)
-    assert queue.next_attempt(job_id, ran=True) == 2
-
-    dispatcher, _ = make_dispatcher()
-    assert dispatcher.unconfirmed_output_jobs() == [job_id]
-    dispatcher.drain_and_terminate("test")
-    assert outputs_uploaded(job_id)
-
-
-def test_a_running_jobs_outputs_are_left_to_its_own_runner(gpuc_home: Path) -> None:
-    job_id = job_with_pending_outputs()
-    jobs.update_state(job_id, status="running", ended_at=None)
-    dispatcher, _ = make_dispatcher()
-    assert dispatcher.unconfirmed_output_jobs() == []
 
 
 def test_a_preempted_job_whose_runner_died_before_the_dispatcher_did_is_failed(
@@ -2925,8 +2935,9 @@ def test_a_replaced_rental_does_not_terminate_or_leave_the_queue_draining(
 ) -> None:
     calls: list[str] = []
     dispatcher, _ = make_dispatcher(terminate_call=lambda pod, key: calls.append(pod) or "{}")
+    configure_pod(idle_minutes=0.0)
     another_machine_owns_the_queue()
-    assert not dispatcher.drain_and_terminate("idle")
+    dispatcher.maybe_terminate()
     assert calls == []
     assert not paths.draining_file().exists()
 

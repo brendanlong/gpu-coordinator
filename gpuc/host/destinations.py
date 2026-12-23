@@ -1,7 +1,7 @@
 """Where a job's files go: one interface, one class per kind of store.
 
 Everything that uploads -- the sync loop, the sync preflight, the final meta
-mirror, the drain's last retry -- talks to a `Destination` and nothing else,
+mirror, the dispatcher's upload retries -- talks to a `Destination` and nothing else,
 so adding a store is one class here and no change anywhere that uploads.
 Both kinds shell out to a CLI the bootstrap installs into `$HOME` (`aws` v2,
 `hf`); a missing binary fails the *job's* sync, never the queue.

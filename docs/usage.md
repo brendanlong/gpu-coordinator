@@ -188,7 +188,7 @@ Words in capitals are things to act on:
 | --- | --- |
 | `ERROR`, `WARNING` | under the host line: something about the host itself, with what to do |
 | `UPLOAD FAILING` | a running job's output is not reaching its destination. Check it now rather than after the job has run for hours |
-| `outputs not uploaded` | a finished job's results are still only on the host: `gpuc fetch <job-id>` |
+| `outputs not uploaded` | a finished job's results are still only on the host. The host keeps retrying the upload, less often each time; the job's log says why it fails. `gpuc fetch <job-id>` gets a copy now |
 | `OUTPUTS LOST` | a rental shut down without managing to upload them. Only running the job again brings them back |
 | `kept on host: ...` | outputs with no destination, waiting on the host for `gpuc fetch` |
 | `DRAINING` | a rental that is finishing its uploads before it shuts down |
