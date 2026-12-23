@@ -239,10 +239,13 @@ def next_attempt(job_id: str, *, ran: bool) -> int | None:
     still ordered and described by survives -- the live priority, estimate and
     wall-clock limit, whether any attempt has reached `main` (`ran`, which
     the stopped attempt reports), since the outputs it produced are still in
-    the workdir, and the upload records, which say whether those outputs are
-    anywhere else: the stopped attempt's final sync has just uploaded them,
-    and a job cancelled while it waits would otherwise read as holding the
-    only copy.
+    the workdir, and the outputs' upload records, which say whether those
+    outputs are anywhere else: the stopped attempt's final sync has just
+    uploaded them, and a job cancelled while it waits would otherwise read as
+    holding the only copy. Not the mirror's record: it vouches for a state and
+    log that are about to change, and a job ended without a runner (a cancel
+    while queued) is never mirrored again, so carried over it would let
+    `purge` delete the only copy of how the job ended.
     The job goes straight from `running` to `queued`: nothing ever sees it
     finished in between, and no other process has to notice the intent.
 
@@ -282,7 +285,7 @@ def _write_queued_again(
         max_runtime_min=state.max_runtime_min,
         ran=ran,
         restarts=state.restarts if restarts is None else restarts,
-        uploads=state.uploads,
+        uploads=state.output_uploads(),
     )
     if forget_output_uploads:
         queued.forget_output_uploads()

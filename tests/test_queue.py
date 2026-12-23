@@ -441,9 +441,12 @@ def test_a_requeued_job_remembers_its_stopped_attempts_upload(gpuc_home: Path) -
     jobs.update_state(job_id, ran=True)
     queue.preempt(job_id)
     jobs.record_upload(job_id, f"s3://bucket/exp/{job_id}", "results", ok_at=jobs.utc_now())
+    jobs.record_upload(job_id, "s3://bucket/gpuc/host", None, ok_at=jobs.utc_now())
     assert queue.next_attempt(job_id, ran=True) == 2
 
     assert queue.cancel(job_id) == "cancelled"
 
     state = jobs.read_state(job_id)
     assert cleanup.outputs_pending(job_id, jobs.read_spec(job_id), state) is None
+    # The mirror holds attempt 1's state, not this cancel, so it vouches for nothing.
+    assert not state.mirrored
