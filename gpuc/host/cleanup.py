@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from gpuc.host import baseline, jobs, paths
-from gpuc.host.jobs import ALWAYS, FINISHED_STATUSES, ON_SUCCESS, JobSpec, JobState
+from gpuc.host.jobs import ALWAYS, FINISHED_STATUSES, ON_SUCCESS, JobSpec, JobState, Output
 
 DEFAULT_WORKDIR_DAYS = 1.0
 """What `connect` writes for `workdir_days` into a host's very first config.
@@ -400,10 +400,14 @@ def kept_outputs(
         return []
     if not state.ran:
         return []
-    return [key for key in _written_outputs(job_id, spec, kept=True) if key is not None]
+    return [key for _, key in _written_outputs(job_id, spec, kept=True) if key is not None]
 
 
-def _written_outputs(job_id: str, spec: JobSpec, *, kept: bool) -> Iterator[str | None]:
+def _written_outputs(
+    job_id: str, spec: JobSpec, *, kept: bool
+) -> Iterator[tuple[Output, str | None]]:
+    """Each output with something new under it, and its path in the workdir;
+    None for a path that cannot be resolved, which counts as written."""
     workdir = paths.workdir(job_id)
     entries = baseline.read(job_id)
     for output in spec.outputs:
@@ -412,10 +416,10 @@ def _written_outputs(job_id: str, spec: JobSpec, *, kept: bool) -> Iterator[str 
         try:
             key = baseline.output_key(output, job_id)
         except (KeyError, IndexError, ValueError):
-            yield None
+            yield output, None
             continue
         if baseline.has_new_content(workdir / key, entries.get(key, {})):
-            yield key
+            yield output, key
 
 
 def record_workdir_size(job_id: str) -> int:
@@ -899,19 +903,34 @@ def outputs_pending(job_id: str, spec: JobSpec, state: JobState) -> str | None:
     last upload, the workdir is already gone (whatever it held went with
     `cleanup:`, not with us), or nothing was ever written under the declared
     paths -- declaring an output is not producing one, and an output dir that
-    holds only files that came with the checkout is nothing produced. Every
+    holds only files that came with the checkout is nothing produced. Each
+    output is judged on its own (`pending_outputs`). Every
     other way of not knowing counts as content, an `outputs.path` that cannot
     even be resolved included, because the point of asking is to avoid
     throwing away the only copy of a result.
     """
-    if not spec.outputs or not state.ran or state.outputs_uploaded(spec):
-        return None
-    if not paths.workdir(job_id).is_dir():
-        return None
-    if not any(True for _ in _written_outputs(job_id, spec, kept=False)):
+    if not pending_outputs(job_id, spec, state):
         return None
     detail = " (the drain gave up: outputs_lost)" if state.outputs_lost else ""
     return f"outputs not confirmed uploaded{detail}"
+
+
+def pending_outputs(job_id: str, spec: JobSpec, state: JobState) -> list[Output]:
+    """The declared outputs `outputs_pending` is about: each one written to
+    and not confirmed at every destination.
+
+    Judged output by output, so one that was never written is not waiting on
+    anything: the job already reported it (`no-outputs`), and there is no copy
+    here to lose. Judged as a whole, a job that wrote `b` and never `a` was
+    pending forever, with an upload retried for a file that does not exist.
+    """
+    if not spec.outputs or not state.ran or not paths.workdir(job_id).is_dir():
+        return []
+    return [
+        output
+        for output, _ in _written_outputs(job_id, spec, kept=False)
+        if not state.output_uploaded(output, job_id)
+    ]
 
 
 def _not_backed_up(prefix: str | None) -> str:

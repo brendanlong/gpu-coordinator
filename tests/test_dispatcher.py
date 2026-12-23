@@ -1444,6 +1444,37 @@ def test_a_queued_job_cancelled_with_an_earlier_attempts_outputs_has_them_upload
     assert outputs_uploaded(job_id)
 
 
+def test_an_output_never_written_is_not_waited_on(gpuc_home: Path, fake_aws: None) -> None:
+    """The job declared two outputs and wrote one. Uploading that one is
+    everything there is to do: the other has no copy here to lose, and the
+    runner already reported it as `no-outputs`."""
+    spec = make_spec(
+        outputs=[
+            {"path": "never", "s3": "s3://bucket/{job_id}/never"},
+            {"path": "results", "s3": "s3://bucket/{job_id}/results"},
+        ]
+    )
+    job_id = queue.enqueue(spec)
+    jobs.update_state(job_id, status="failed", reason="no-outputs", ran=True)
+    (paths.workdir(job_id) / "results").mkdir()
+    (paths.workdir(job_id) / "results" / "a.txt").write_text("hi\n")
+    paths.job_env_file(job_id).write_text("AWS_ACCESS_KEY_ID=AKIA\n")
+    uploaded: list[str] = []
+
+    def recording(argv: list[str], timeout: float | None = None, env: sync.Env = None):
+        uploaded.extend(a for a in argv if a.startswith("s3://bucket/"))
+        return sync.CommandResult(argv, 0, "")
+
+    dispatcher, _ = make_dispatcher()
+    dispatcher.deps.command_runner = recording
+    dispatcher.upload_pending_outputs()
+
+    assert uploaded == [f"s3://bucket/{job_id}/results"]
+    assert cleanup.outputs_pending(job_id, spec, jobs.read_state(job_id)) is None
+    assert not paths.job_env_file(job_id).exists()
+    assert "upload failed" not in paths.log_file(job_id).read_text()
+
+
 def test_a_finished_jobs_secrets_go_once_its_workdir_does(gpuc_home: Path) -> None:
     """Kept for an upload that is now impossible: a wiped scratch or a forced
     clean took the outputs, and nothing else would ever remove the file."""

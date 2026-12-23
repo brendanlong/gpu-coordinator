@@ -474,9 +474,11 @@ removing it removes both (`cleanup.has_checkout`, `cleanup.remove_workdir`). Wha
   dispatcher uploads, what keeps a job's secrets file for it, what `purge`
   and the automatic sweep refuse over, and what `status` flags. Nothing is
   pending for a job with no `outputs:`, whose `main` never started (`ran`),
-  with every destination's last upload recorded, with its workdir gone, or
-  with nothing ever written under the declared paths; anything unreadable
-  counts as content.
+  or with its workdir gone. Otherwise it is judged output by output
+  (`cleanup.pending_outputs`): an output is pending when something new was
+  written under it and its last upload is not recorded at every destination.
+  An output never written is not pending (the runner reported it as
+  `no-outputs`), and anything unreadable counts as content.
   Output upload records survive a job being queued again, since the outputs
   they vouch for stay in the workdir; the mirror's does not, since the state
   it vouches for is about to change. Only an upload made after the job

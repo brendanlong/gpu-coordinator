@@ -650,12 +650,14 @@ class JobState:
         """The last failure at each destination that has one standing."""
         return [u.error for u in self.uploads if u.error]
 
-    def outputs_uploaded(self, spec: JobSpec) -> bool:
-        """Did the last upload of every declared output reach every one of its
-        destinations? False for a job with outputs and no record at all."""
-        wanted = {(o.path, d) for o in spec.outputs for d in _destination_uris(o, spec.job_id)}
+    def output_uploaded(self, output: Output, job_id: str) -> bool:
+        """Did the last upload of this output reach every one of its
+        destinations? False with no record at all."""
         done = {(u.output, u.to) for u in self.uploads if u.ok_at and not u.error}
-        return wanted <= done
+        return all((output.path, uri) in done for uri in _destination_uris(output, job_id))
+
+    def outputs_uploaded(self, spec: JobSpec) -> bool:
+        return all(self.output_uploaded(o, spec.job_id) for o in spec.outputs)
 
     def forget_output_uploads(self) -> None:
         """Drop every output's success: a periodic tick having worked says

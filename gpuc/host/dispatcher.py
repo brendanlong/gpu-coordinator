@@ -1582,8 +1582,10 @@ class Dispatcher:
             # no keys of its own the job's secrets are the only credentials,
             # and the file is kept for exactly this (`cleanup.settle_secrets`).
             env = jobs.job_env(spec, config.apply_env(dict(os.environ)))
+            # Only what is pending: an output never written is no failure here,
+            # and one already confirmed need not go up again.
             sync.sync_outputs(
-                spec.outputs,
+                cleanup.pending_outputs(job_id, spec, jobs.read_state(job_id)),
                 paths.workdir(job_id),
                 job_id,
                 min_age_s=0.0,
