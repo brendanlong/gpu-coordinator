@@ -237,9 +237,12 @@ def next_attempt(job_id: str, *, ran: bool) -> int | None:
     from the start, so the exit code, the end time and the GPUs of the attempt
     that was stopped would all be lies about a queued job. What a queued job is
     still ordered and described by survives -- the live priority, estimate and
-    wall-clock limit, and whether any attempt has reached `main` (`ran`, which
+    wall-clock limit, whether any attempt has reached `main` (`ran`, which
     the stopped attempt reports), since the outputs it produced are still in
-    the workdir.
+    the workdir, and the upload records, which say whether those outputs are
+    anywhere else: the stopped attempt's final sync has just uploaded them,
+    and a job cancelled while it waits would otherwise read as holding the
+    only copy.
     The job goes straight from `running` to `queued`: nothing ever sees it
     finished in between, and no other process has to notice the intent.
 
@@ -261,10 +264,16 @@ def next_attempt(job_id: str, *, ran: bool) -> int | None:
 
 
 def _write_queued_again(
-    job_id: str, state: JobState, *, ran: bool, restarts: int | None = None
+    job_id: str,
+    state: JobState,
+    *,
+    ran: bool,
+    restarts: int | None = None,
+    forget_output_uploads: bool = False,
 ) -> JobState:
     """The fresh `queued` state of the next attempt, written under the lock
-    the caller holds. See `next_attempt` for what survives and why."""
+    the caller holds. See `next_attempt` for what survives and why, and
+    `jobs.finish` for `forget_output_uploads`."""
     queued = JobState(
         status="queued",
         attempt=state.attempt + 1,
@@ -273,7 +282,10 @@ def _write_queued_again(
         max_runtime_min=state.max_runtime_min,
         ran=ran,
         restarts=state.restarts if restarts is None else restarts,
+        uploads=state.uploads,
     )
+    if forget_output_uploads:
+        queued.forget_output_uploads()
     jobs.write_state(job_id, queued)
     return queued
 
@@ -296,6 +308,8 @@ def requeue_after_restart(job_id: str) -> JobState | None:
     A job somebody was cancelling is cancelled, and one somebody was
     preempting is queued again without counting against the limit, since
     queued again is what was asked for.
+    Either way the upload records are kept with no output's success in them:
+    the attempt's final sync never ran, so its periodic ones vouch for nothing.
 
     The dispatcher's one write of a transition the runner owns, because the
     runner that owned it died with the boot. The state written, or None when
@@ -309,9 +323,15 @@ def requeue_after_restart(job_id: str) -> JobState | None:
         preempting = state.intent == PREEMPT
         written = None
         if preempting:
-            written = _write_queued_again(job_id, state, ran=state.ran)
+            written = _write_queued_again(job_id, state, ran=state.ran, forget_output_uploads=True)
         elif state.intent != CANCEL and state.restarts < MAX_RESTARTS:
-            written = _write_queued_again(job_id, state, ran=state.ran, restarts=state.restarts + 1)
+            written = _write_queued_again(
+                job_id,
+                state,
+                ran=state.ran,
+                restarts=state.restarts + 1,
+                forget_output_uploads=True,
+            )
     if written is None:
         outcome = (
             jobs.Outcome("cancelled", "cancelled", ran=False)

@@ -464,6 +464,10 @@ removing it removes both (`cleanup.has_checkout`, `cleanup.remove_workdir`). Wha
   with every destination's last upload recorded, with its workdir gone, or
   with nothing ever written under the declared paths; anything unreadable
   counts as content.
+  Upload records survive a job being queued again, since the outputs they
+  vouch for stay in the workdir; only an upload made after the job stopped
+  writing vouches for its outputs, so an attempt whose final sync never ran
+  (its runner died, or the host restarted) leaves no output's success standing.
 - The on-host `clean` and `purge` **fail closed**: a running or queued
   job, an unreadable `state.json`, and (under an age gate) a job with no
   parseable `ended_at` are skipped. `--only` replaces the age gate, and a named

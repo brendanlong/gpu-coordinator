@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from gpuc.host import jobs, paths, queue
+from gpuc.host import cleanup, jobs, paths, queue
 from tests.conftest import make_spec
 
 
@@ -429,3 +429,21 @@ def test_only_a_running_job_under_a_preempt_intent_gets_a_next_attempt(
     jobs.update_state(job_id, status=status)
     assert queue.next_attempt(job_id, ran=True) is None
     assert (jobs.read_state(job_id).status, jobs.read_state(job_id).attempt) == (status, 1)
+
+
+def test_a_requeued_job_remembers_its_stopped_attempts_upload(gpuc_home: Path) -> None:
+    """The stopped attempt's final sync uploaded its outputs, so cancelling the
+    job while it waits for the next attempt leaves nothing pending (#179)."""
+    waiting_job()
+    job_id = running_job(outputs=[{"path": "results", "s3": "s3://bucket/exp/{job_id}"}])
+    (paths.workdir(job_id) / "results").mkdir()
+    (paths.workdir(job_id) / "results" / "model.pt").write_text("weights")
+    jobs.update_state(job_id, ran=True)
+    queue.preempt(job_id)
+    jobs.record_upload(job_id, f"s3://bucket/exp/{job_id}", "results", ok_at=jobs.utc_now())
+    assert queue.next_attempt(job_id, ran=True) == 2
+
+    assert queue.cancel(job_id) == "cancelled"
+
+    state = jobs.read_state(job_id)
+    assert cleanup.outputs_pending(job_id, jobs.read_spec(job_id), state) is None
