@@ -302,8 +302,10 @@ The rules it holds to:
   retry; the next dispatcher tries first thing.
 - **Idle terminate** (only with `config.provider` set): no running jobs and an
   empty queue for `idle_minutes` -> `draining`, every pending upload retried
-  at once, and the passes wait until none is pending or `DRAIN_BUDGET_S` is
-  spent, never blocking the loop. What is still pending is marked
+  without waiting out its backoff, and the passes wait until none is pending
+  or `DRAIN_BUDGET_S` is spent, never blocking the loop; a job queued
+  meanwhile abandons the drain. A drain is one dispatcher's, never inherited:
+  a dispatcher that starts removes the marker. What is still pending is marked
   `outputs_lost`; then every job's state and log are mirrored and
   `terminate.self_terminate()` is called. Only a failed *terminate* stops the
   shutdown: remove `draining`, keep dispatching, retry every 10 minutes.
@@ -382,8 +384,8 @@ The order is the contract; each step is in `runner.py`.
 The secrets file goes with **every** terminal write, not only the runner's: a
 queued job cancelled, a job the dispatcher failed or marked `runner-died`
 loses it in the same act (`cleanup.settle_secrets`), unless its outputs are
-pending; then it goes with the dispatcher's upload that confirms them, or with
-the job dir.
+pending; then the dispatcher removes it once nothing is pending, whether its
+upload confirmed them or the workdir went.
 
 ## Job length estimates
 

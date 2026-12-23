@@ -81,9 +81,9 @@ def settle_secrets(job_id: str, state: JobState) -> str | None:
     the rule that a job's secrets go once it is finished and its uploads are
     confirmed. A job whose outputs are pending keeps it, because the
     dispatcher retries the upload with the job's own credentials
-    (`Dispatcher.upload_pending_outputs`); the purge that removes the job
-    takes the file with it. A spec that cannot be read declares no outputs
-    anyone could upload.
+    (`Dispatcher.upload_pending_outputs`), which also removes the file once
+    nothing is pending any more, however that came about. A spec that cannot
+    be read declares no outputs anyone could upload.
     """
     if state.ran:
         try:

@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -522,8 +522,8 @@ def default_spawn_runner(
 
 def in_daemon_thread(work: Callable[[], None]) -> None:
     """Run `work` beside the loop. A daemon, so a dispatcher that exits --
-    replaced, upgraded, terminating -- never waits on an upload: the record of
-    an upload is written only once it succeeds, and the next dispatcher
+    replaced, upgraded, terminating -- never waits on an upload: a destination's
+    success is recorded only once its upload lands, and the next dispatcher
     retries one that was cut short."""
     threading.Thread(target=work, name="gpuc-upload", daemon=True).start()
 
@@ -602,6 +602,7 @@ class _Upload:
 class _Retry:
     due: float
     interval: float
+    error: str | None
 
 
 @dataclass
@@ -1365,6 +1366,14 @@ class Dispatcher:
             return
         now = self.deps.monotonic()
         if self._drain_until is not None:
+            if self.queued():
+                # A submit does not check for a drain, and the job it accepted
+                # is worth more than the idle timer that started this one.
+                self.log("drain abandoned: a job was queued")
+                paths.draining_file().unlink(missing_ok=True)
+                self._drain_until = None
+                self._queue_empty_since = None
+                return
             self._finish_drain(now, self._drain_until)
             return
         if self._terminate_retry_at is not None and now < self._terminate_retry_at:
@@ -1477,16 +1486,18 @@ class Dispatcher:
         and its next attempt uploads them along with everything else. An
         upload from here would race that attempt rewriting the same files.
         """
-        pending: list[str] = []
+        return [job_id for job_id, pending in self._finished_jobs() if pending]
+
+    def _finished_jobs(self) -> Iterator[tuple[str, bool]]:
+        """Every finished job, and whether its outputs are pending."""
         for job_id in jobs.list_job_ids():
             try:
                 state = jobs.read_state(job_id)
                 spec = jobs.read_spec(job_id)
             except (RuntimeError, ValueError):
                 continue
-            if state.finished and cleanup.outputs_pending(job_id, spec, state):
-                pending.append(job_id)
-        return pending
+            if state.finished:
+                yield job_id, bool(cleanup.outputs_pending(job_id, spec, state))
 
     def upload_pending_outputs(self) -> None:
         """Upload the outputs of every finished job that still has them only
@@ -1509,13 +1520,24 @@ class Dispatcher:
             return
         self._next_output_scan = now + OUTPUT_RETRY_INTERVAL_S
         config = self.config
-        for job_id in self.unconfirmed_output_jobs():
+        for job_id, pending in self._finished_jobs():
+            if not pending:
+                # Its outputs went up, or the workdir that held them is gone:
+                # nothing will upload with its secrets again.
+                if paths.job_env_file(job_id).exists():
+                    cleanup.remove_secrets(job_id)
+                continue
             retry = self._output_retry.get(job_id)
             if retry is not None and now < retry.due:
                 continue
             started = _Upload(job_id)
+            try:
+                self.deps.in_background(functools.partial(self._upload_outputs, started, config))
+            except RuntimeError as exc:
+                # No thread to run it: the next scan tries again.
+                self.log(f"job {job_id}: could not start its output upload ({exc})")
+                return
             self._upload = started
-            self.deps.in_background(functools.partial(self._upload_outputs, started, config))
             if started.done.is_set():
                 # Already over: collect it now rather than a pass later.
                 self._upload = None
@@ -1526,6 +1548,9 @@ class Dispatcher:
     def _upload_finished(self, upload: _Upload) -> None:
         job_id = upload.job_id
         now = self.deps.monotonic()
+        # The next job need not wait for the next scan; this one is either
+        # done or waiting out its own retry.
+        self._next_output_scan = 0.0
         if upload.error is not None:
             previous = self._output_retry.get(job_id)
             interval = (
@@ -1533,16 +1558,14 @@ class Dispatcher:
                 if previous is None
                 else min(previous.interval * 2, OUTPUT_RETRY_MAX_INTERVAL_S)
             )
-            self._output_retry[job_id] = _Retry(now + interval, interval)
-            message = (
-                f"output upload failed ({upload.error}); the dispatcher retries in "
-                f"{interval / 60:.0f} min"
-            )
+            self._output_retry[job_id] = _Retry(now + interval, interval, upload.error)
+            message = f"output upload failed ({upload.error}); retrying in {interval / 60:.0f} min"
             self.log(f"job {job_id}: {message}")
-            queue.note(job_id, message)
+            if previous is None or previous.error != upload.error:
+                # The job's own log says it once; every retry is the dispatcher log's.
+                queue.note(job_id, message)
             return
         self._output_retry.pop(job_id, None)
-        self._next_output_scan = 0.0
         self.log(f"job {job_id}: outputs uploaded")
         queue.note(job_id, "outputs uploaded by the dispatcher")
         with contextlib.suppress(RuntimeError, OSError):
@@ -1552,10 +1575,12 @@ class Dispatcher:
         """Beside the loop: upload, then mirror the state that records it.
         Anything raised is the upload's failure, never the thread's."""
         job_id = upload.job_id
+        env: dict[str, str] | None = None
         try:
             spec = jobs.read_spec(job_id)
-            # As the runner's own uploads were made: the secrets file is kept
-            # for exactly this (`cleanup.settle_secrets`).
+            # As the runner's own uploads and mirror were made: on a host with
+            # no keys of its own the job's secrets are the only credentials,
+            # and the file is kept for exactly this (`cleanup.settle_secrets`).
             env = jobs.job_env(spec, config.apply_env(dict(os.environ)))
             sync.sync_outputs(
                 spec.outputs,
@@ -1570,18 +1595,21 @@ class Dispatcher:
         except sync.SyncError as exc:
             upload.error = str(exc)
         except Exception as exc:
-            upload.error = f"{exc!r}\n{traceback.format_exc()}"
+            upload.error = repr(exc)
+            log_line(f"job {job_id}: output upload raised:\n{traceback.format_exc()}")
         else:
-            self._mirror_after_upload(job_id, config)
+            self._mirror_after_upload(job_id, config, env)
         finally:
             upload.done.set()
 
-    def _mirror_after_upload(self, job_id: str, config: jobs.HostConfig) -> None:
+    def _mirror_after_upload(
+        self, job_id: str, config: jobs.HostConfig, env: dict[str, str] | None
+    ) -> None:
         """So the mirror's state says the outputs arrived. Best-effort, as for
         the runner: the local state is the authority."""
         try:
             warning = sync.final_meta_sync(
-                job_id, config.s3_prefix, runner=self.deps.command_runner
+                job_id, config.s3_prefix, runner=self.deps.command_runner, env=env
             )
         except sync.SyncError as exc:
             warning = f"state not mirrored after its outputs were uploaded: {exc}"
@@ -1760,6 +1788,12 @@ class Dispatcher:
                 self.log(f"taking this queue over from {previous}")
                 self._requeue_until = self.deps.monotonic() + REQUEUE_WINDOW_S
             lock.owner = self.instance
+            if paths.draining_file().exists():
+                # A drain is this process's state, never inherited: a
+                # predecessor that died or was replaced mid-drain left a
+                # marker that would stop this one dispatching forever.
+                paths.draining_file().unlink(missing_ok=True)
+                self.log("removed a draining marker left by an earlier dispatcher")
             self._guard(self.adopt_orphans)
             while not self.should_exit:
                 lock.beat()

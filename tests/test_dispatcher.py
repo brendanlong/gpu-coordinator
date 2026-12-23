@@ -1327,8 +1327,10 @@ def drain(dispatcher: Dispatcher, clock: FakeClock, *, passes: int = 30) -> None
 def test_a_dead_runners_outputs_are_uploaded_with_the_jobs_own_credentials(
     gpuc_home: Path, fake_aws: None
 ) -> None:
-    """The same environment as the runner's own uploads, secrets and spec
-    `env` both; the secrets go once the outputs are up."""
+    """The same environment as the runner's own uploads and mirror, secrets
+    and spec `env` both: on a host with no keys of its own they are the only
+    credentials. The secrets go once the outputs are up."""
+    jobs.write_config(HostConfig(host="h", gpus=list(FAKE_GPUS), s3_prefix="s3://b/gpuc/h"))
     spec = make_spec(
         gpus=1,
         outputs=[{"path": "results", "s3": "s3://bucket/{job_id}"}],
@@ -1337,11 +1339,14 @@ def test_a_dead_runners_outputs_are_uploaded_with_the_jobs_own_credentials(
     job_id = queue.enqueue(spec)
     paths.job_env_file(job_id).write_text("AWS_ACCESS_KEY_ID=AKIA\n")
     uploads: list[dict[str, str]] = []
+    mirrored: list[str] = []
 
     def recording(argv: list[str], timeout: float | None = None, env: sync.Env = None):
         if f"s3://bucket/{job_id}" in argv:
             assert env is not None
             uploads.append({k: env.get(k, "") for k in ("AWS_ENDPOINT_URL", "AWS_ACCESS_KEY_ID")})
+        if any(a.startswith("s3://b/gpuc/h/") for a in argv):
+            mirrored.append((env or {}).get("AWS_ACCESS_KEY_ID", ""))
         return sync.CommandResult(argv, 0, "")
 
     dispatcher, spawned = make_dispatcher()
@@ -1356,6 +1361,8 @@ def test_a_dead_runners_outputs_are_uploaded_with_the_jobs_own_credentials(
     assert jobs.read_state(job_id).reason == "runner-died"
     assert outputs_uploaded(job_id)
     assert uploads == [{"AWS_ENDPOINT_URL": "https://r2.example", "AWS_ACCESS_KEY_ID": "AKIA"}]
+    assert mirrored and set(mirrored) == {"AKIA"}
+    assert jobs.read_state(job_id).mirrored
     assert not paths.job_env_file(job_id).exists()
 
 
@@ -1435,6 +1442,23 @@ def test_a_queued_job_cancelled_with_an_earlier_attempts_outputs_has_them_upload
     dispatcher.upload_pending_outputs()
 
     assert outputs_uploaded(job_id)
+
+
+def test_a_finished_jobs_secrets_go_once_its_workdir_does(gpuc_home: Path) -> None:
+    """Kept for an upload that is now impossible: a wiped scratch or a forced
+    clean took the outputs, and nothing else would ever remove the file."""
+    clock = FakeClock()
+    job_id = job_with_pending_outputs()
+    paths.job_env_file(job_id).write_text("AWS_ACCESS_KEY_ID=AKIA\n")
+    dispatcher, _ = make_dispatcher(clock=clock)
+    dispatcher.deps.command_runner = outputs_fail
+    dispatcher.upload_pending_outputs()
+    assert paths.job_env_file(job_id).exists()
+
+    cleanup.remove_workdir(job_id)
+    clock.advance(host_dispatcher.OUTPUT_RETRY_INTERVAL_S)
+    dispatcher.upload_pending_outputs()
+    assert not paths.job_env_file(job_id).exists()
 
 
 def test_a_running_jobs_outputs_are_left_to_its_own_runner(gpuc_home: Path) -> None:
@@ -1518,6 +1542,66 @@ def test_a_drain_gives_up_at_its_budget_marks_the_outputs_lost_and_changes_nothi
     ]
     assert output_records[0].error and "AccessDenied" in output_records[0].error
     assert after.mirrored
+
+
+def test_a_drain_tries_every_failing_job_more_than_once(
+    gpuc_home: Path, monkeypatch: pytest.MonkeyPatch, fake_aws: None
+) -> None:
+    """One failure must not make the next job wait for the next scan."""
+    monkeypatch.setenv("RUNPOD_API_KEY", "key")
+    configure_pod(idle_minutes=0.0)
+    pending = [job_with_pending_outputs() for _ in range(6)]
+    tried: list[str] = []
+
+    def failing(argv: list[str], timeout: float | None = None, env: sync.Env = None):
+        tried.extend(j for j in pending if f"s3://bucket/{j}" in argv)
+        return outputs_fail(argv, timeout, env)
+
+    clock = FakeClock()
+    dispatcher, _ = make_dispatcher(clock=clock)
+    dispatcher.deps.command_runner = failing
+    drain(dispatcher, clock)
+    assert all(tried.count(j) >= 2 for j in pending)
+    assert all(jobs.read_state(j).outputs_lost for j in pending)
+
+
+def test_a_job_queued_during_a_drain_abandons_it(
+    gpuc_home: Path, monkeypatch: pytest.MonkeyPatch, fake_aws: None
+) -> None:
+    monkeypatch.setenv("RUNPOD_API_KEY", "key")
+    configure_pod(idle_minutes=0.0)
+    job_with_pending_outputs()
+    later: list[Callable[[], None]] = []
+    terminated: list[str] = []
+    dispatcher, spawned = make_dispatcher(
+        terminate_call=lambda pod, key: terminated.append(pod) or ""
+    )
+    dispatcher.deps.in_background = later.append
+    dispatcher.run_once()
+    assert paths.draining_file().exists()
+
+    job_id = queue.enqueue(make_spec(gpus=1))
+    dispatcher.run_once()
+    assert not paths.draining_file().exists()
+    dispatcher.run_once()
+    assert job_id in spawned
+    assert terminated == []
+
+
+def test_a_starting_dispatcher_removes_a_draining_marker_it_did_not_write(
+    gpuc_home: Path,
+) -> None:
+    """Its predecessor died or was replaced mid-drain; the marker alone would
+    stop this one dispatching for good."""
+    from gpuc.host.dispatcher import DispatcherLock
+
+    paths.draining_file().write_text("idle\n")
+    dispatcher, _ = make_dispatcher()
+    ticking_clock(dispatcher)
+    lock = DispatcherLock()
+    assert lock.acquire()
+    assert dispatcher.run(lock) == 0
+    assert not paths.draining_file().exists()
 
 
 def test_the_drain_mirrors_every_job_and_skips_jobs_that_produced_nothing(

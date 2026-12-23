@@ -245,7 +245,7 @@ def refusal(result: Termination) -> str:
     lines += [f"  running   {label}" for label in result.running]
     lines += [f"  queued    {label}" for label in result.queued]
     lines += [
-        f"  unsynced  {label} (its outputs are not confirmed uploaded; the host is retrying)"
+        f"  unsynced  {label} (its outputs are not confirmed uploaded)"
         for label in result.outputs_pending
     ]
     lines += [
