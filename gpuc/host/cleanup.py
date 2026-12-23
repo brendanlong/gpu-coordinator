@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from gpuc.host import baseline, jobs, paths
-from gpuc.host.jobs import ALWAYS, FINISHED_STATUSES, ON_SUCCESS, JobSpec, JobState
+from gpuc.host.jobs import ALWAYS, FINISHED_STATUSES, ON_SUCCESS, JobSpec, JobState, Output
 
 DEFAULT_WORKDIR_DAYS = 1.0
 """What `connect` writes for `workdir_days` into a host's very first config.
@@ -70,36 +70,30 @@ def remove_secrets(job_id: str) -> None:
 
 
 def settle_secrets(job_id: str, state: JobState) -> str | None:
-    """Delete the job's secrets file now that the job is over, unless the
-    host's drain still needs it; the reason it stays, or None once it is gone.
+    """Delete the job's secrets file now that the job is over, unless its
+    outputs are still pending; the reason it stays, or None once it is gone.
 
     Called wherever a job is ended: by the runner after its final upload and
     mirror, which authenticate with what the file holds; by the dispatcher
-    for a job it failed without a runner or whose runner died; and by a
-    cancel of a queued job. Every one of those used to leave the file for
-    the purge, days later, against the rule that a job's secrets go once it
-    is finished. On an ephemeral host a job whose outputs are still pending
-    keeps it: the drain gets one more go at the upload with the job's own
-    credentials, and the file dies with the pod in minutes either way. A
-    spec that cannot be read declares no outputs anyone could upload.
+    for a job it failed without a runner or whose runner died, and after it
+    uploads a finished job's outputs; and by a cancel of a queued job. Every
+    one of those used to leave the file for the purge, days later, against
+    the rule that a job's secrets go once it is finished and its uploads are
+    confirmed. A job whose outputs are pending keeps it, because the
+    dispatcher retries the upload with the job's own credentials
+    (`Dispatcher.upload_pending_outputs`), which also removes the file once
+    nothing is pending any more, however that came about. A spec that cannot
+    be read declares no outputs anyone could upload.
     """
-    if _ephemeral():
+    if state.ran:
         try:
             spec = jobs.read_spec(job_id)
         except (RuntimeError, ValueError):
             spec = None
-        pending = outputs_pending(job_id, spec, state) if spec is not None else None
-        if pending:
+        if spec is not None and (pending := outputs_pending(job_id, spec, state)):
             return pending
     remove_secrets(job_id)
     return None
-
-
-def _ephemeral() -> bool:
-    try:
-        return jobs.read_config().ephemeral
-    except (RuntimeError, OSError, ValueError):
-        return False
 
 
 def should_remove(policy: str, status: str) -> bool:
@@ -406,10 +400,14 @@ def kept_outputs(
         return []
     if not state.ran:
         return []
-    return [key for key in _written_outputs(job_id, spec, kept=True) if key is not None]
+    return [key for _, key in _written_outputs(job_id, spec, kept=True) if key is not None]
 
 
-def _written_outputs(job_id: str, spec: JobSpec, *, kept: bool) -> Iterator[str | None]:
+def _written_outputs(
+    job_id: str, spec: JobSpec, *, kept: bool
+) -> Iterator[tuple[Output, str | None]]:
+    """Each output with something new under it, and its path in the workdir;
+    None for a path that cannot be resolved, which counts as written."""
     workdir = paths.workdir(job_id)
     entries = baseline.read(job_id)
     for output in spec.outputs:
@@ -418,10 +416,10 @@ def _written_outputs(job_id: str, spec: JobSpec, *, kept: bool) -> Iterator[str 
         try:
             key = baseline.output_key(output, job_id)
         except (KeyError, IndexError, ValueError):
-            yield None
+            yield output, None
             continue
         if baseline.has_new_content(workdir / key, entries.get(key, {})):
-            yield key
+            yield output, key
 
 
 def record_workdir_size(job_id: str) -> int:
@@ -892,8 +890,8 @@ def outputs_pending(job_id: str, spec: JobSpec, state: JobState) -> str | None:
     """Why this job's outputs are only on this host, or None if nothing here
     needs saving.
 
-    The one question behind a rental's drain, the runner's decision to keep a
-    job's secrets for that drain, `purge`, the automatic workdir sweep and the
+    The one question behind the dispatcher's upload retries and a rental's
+    drain, keeping a job's secrets for those retries, `purge`, the automatic workdir sweep and the
     flag `status` shows. `outputs:` paths resolve *inside* `workdir/`, and a
     failed or cancelled job keeps its workdir by default, so a job that ended
     `failed: sync` can be holding the only copy of a checkpoint. Nothing is
@@ -905,19 +903,34 @@ def outputs_pending(job_id: str, spec: JobSpec, state: JobState) -> str | None:
     last upload, the workdir is already gone (whatever it held went with
     `cleanup:`, not with us), or nothing was ever written under the declared
     paths -- declaring an output is not producing one, and an output dir that
-    holds only files that came with the checkout is nothing produced. Every
+    holds only files that came with the checkout is nothing produced. Each
+    output is judged on its own (`pending_outputs`). Every
     other way of not knowing counts as content, an `outputs.path` that cannot
     even be resolved included, because the point of asking is to avoid
     throwing away the only copy of a result.
     """
-    if not spec.outputs or not state.ran or state.outputs_uploaded(spec):
-        return None
-    if not paths.workdir(job_id).is_dir():
-        return None
-    if not any(True for _ in _written_outputs(job_id, spec, kept=False)):
+    if not pending_outputs(job_id, spec, state):
         return None
     detail = " (the drain gave up: outputs_lost)" if state.outputs_lost else ""
     return f"outputs not confirmed uploaded{detail}"
+
+
+def pending_outputs(job_id: str, spec: JobSpec, state: JobState) -> list[Output]:
+    """The declared outputs `outputs_pending` is about: each one written to
+    and not confirmed at every destination.
+
+    Judged output by output, so one that was never written is not waiting on
+    anything: the job already reported it (`no-outputs`), and there is no copy
+    here to lose. Judged as a whole, a job that wrote `b` and never `a` was
+    pending forever, with an upload retried for a file that does not exist.
+    """
+    if not spec.outputs or not state.ran or not paths.workdir(job_id).is_dir():
+        return []
+    return [
+        output
+        for output, _ in _written_outputs(job_id, spec, kept=False)
+        if not state.output_uploaded(output, job_id)
+    ]
 
 
 def _not_backed_up(prefix: str | None) -> str:
